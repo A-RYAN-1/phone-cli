@@ -141,6 +141,10 @@ Passing `--seq <n>` on `phone tap` or `phone type --ref` rejects stale refs when
 
 Local mode runs on your own iPhone, Android device, or emulator with no account and no model key. When you need unattended runs, clean wipes, or parallel phones, create `LUSOR_API_KEY` at [app.lusor.ai](https://app.lusor.ai) and pass `--cloud` to run control commands and `phone mcp` against Lusor Cloud iPhones and Cloud Androids (in `--cloud` mode, `cdp` supports `phone --cloud --device <id> cdp ws` for Cloud Android; `tabs`, `eval`, and `url` are local-only). Source lives at [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) and documentation lives at [docs.lusor.ai](https://docs.lusor.ai).
 
+## Experimental Blood companion
+
+Default `phone-cli` is pure Rust and is the supported binary. For developers experimenting with [Blood](https://github.com/anomalyco/blood) (`0.0.22`), [`experimental/phone-cli-blood/`](experimental/phone-cli-blood/README.md) provides a 1.36 MiB pure-Blood local companion (Android `adb` and loopback `--wda-url`, zero Blood TLS/crypto, zero third-party dependencies) alongside reproducible 3-way TypeScript vs Rust vs Blood benchmarks in [`experimental/phone-cli-blood/BENCHMARKS.md`](experimental/phone-cli-blood/BENCHMARKS.md).
+
 ## Credits
 
 `phone-cli` builds on these open-source projects and standards:
