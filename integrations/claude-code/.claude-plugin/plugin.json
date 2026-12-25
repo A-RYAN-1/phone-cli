@@ -1,0 +1,28 @@
+{
+  "name": "phone-cli",
+  "version": "0.1.0",
+  "description": "Control real iPhones (iOS 27+ with no Xcode) and Android phones locally over stdio MCP using phone mcp, or add --cloud for Lusor Cloud Phones.",
+  "author": {
+    "name": "Lusor",
+    "email": "hello@lusor.ai",
+    "url": "https://lusor.ai"
+  },
+  "homepage": "https://github.com/lusor-ai/phone-cli",
+  "repository": "https://github.com/lusor-ai/phone-cli",
+  "license": "MIT",
+  "keywords": [
+    "phone-cli",
+    "iphone",
+    "android",
+    "ios-27",
+    "adb",
+    "mobile-automation",
+    "mcp"
+  ],
+  "mcpServers": {
+    "phone": {
+      "command": "phone",
+      "args": ["mcp"]
+    }
+  }
+}

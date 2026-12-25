@@ -1,0 +1,40 @@
+{
+  "name": "phone-cli",
+  "version": "0.1.0",
+  "description": "Unified zero-LLM-key CLI and MCP server for controlling real iPhones and Android devices locally or on Lusor Cloud.",
+  "license": "MIT",
+  "repository": "git+https://github.com/lusor-ai/phone-cli.git",
+  "homepage": "https://github.com/lusor-ai/phone-cli",
+  "keywords": [
+    "phone",
+    "phone-cli",
+    "ios",
+    "iphone",
+    "android",
+    "adb",
+    "mcp",
+    "cli",
+    "mobile-automation",
+    "ai-agents"
+  ],
+  "bin": {
+    "phone": "bin/phone.js",
+    "phone-cli": "bin/phone.js"
+  },
+  "files": [
+    "bin/phone.js",
+    "install.sh",
+    "Formula/phone-cli.rb",
+    "LICENSE",
+    "NOTICE",
+    "README.md",
+    "skills"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {},
+  "publishConfig": {
+    "access": "public"
+  }
+}
