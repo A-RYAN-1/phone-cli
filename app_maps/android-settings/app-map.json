@@ -1,0 +1,240 @@
+{
+  "schemaVersion": 1,
+  "app": "com.android.settings",
+  "platform": "android",
+  "sanitized": true,
+  "screens": [
+    {
+      "key": "k74cb110bc2c8550a206dc353328ada36",
+      "app": "com.android.settings",
+      "title": "Settings",
+      "layout": "button,input,text|search_action_bar,title",
+      "controls": [
+        "Search settings",
+        "Network & internet",
+        "Connected devices",
+        "Apps",
+        "Notifications",
+        "Battery",
+        "Storage",
+        "Sound & vibration",
+        "Display & touch",
+        "Security & privacy",
+        "System",
+        "About phone"
+      ]
+    },
+    {
+      "key": "kd7e7a4aa994064d6cc805e3488728def",
+      "app": "com.android.settings",
+      "title": "Network & internet",
+      "layout": "button,switch,text|title",
+      "controls": [
+        "Internet",
+        "Calls & SMS",
+        "SIMs",
+        "Airplane mode",
+        "Hotspot & tethering",
+        "VPN",
+        "Private DNS"
+      ]
+    },
+    {
+      "key": "k70083afa36fd8eedab528372a9c7cdc8",
+      "app": "com.android.settings",
+      "title": "Internet",
+      "layout": "button,switch,text|title",
+      "controls": [
+        "Wi-Fi",
+        "Add network",
+        "Network preferences",
+        "Saved networks"
+      ]
+    },
+    {
+      "key": "k63d77177ab58ec6d593f216ef7126f17",
+      "app": "com.android.settings",
+      "title": "Connected devices",
+      "layout": "button,text|title",
+      "controls": [
+        "Pair new device",
+        "Connection preferences"
+      ]
+    },
+    {
+      "key": "k952c23b66fe2b600b2096c01774c0ad2",
+      "app": "com.android.settings",
+      "title": "Connection preferences",
+      "layout": "button,switch,text|title",
+      "controls": [
+        "Bluetooth",
+        "Cast",
+        "Printing",
+        "Nearby Share"
+      ]
+    },
+    {
+      "key": "k9a59d79f7f16f0820edc0436eef0789d",
+      "app": "com.android.settings",
+      "title": "Apps",
+      "layout": "button,text|title",
+      "controls": [
+        "See all apps",
+        "Default apps",
+        "Screen time",
+        "Unused apps",
+        "Special app access"
+      ]
+    },
+    {
+      "key": "k633a7160b14d2019113ae6c38e9d6328",
+      "app": "com.android.settings",
+      "title": "Display & touch",
+      "layout": "button,slider,switch,text|title",
+      "controls": [
+        "Brightness level",
+        "Adaptive brightness",
+        "Lock screen",
+        "Screen timeout",
+        "Dark theme",
+        "Display size and text"
+      ]
+    },
+    {
+      "key": "k98ee8053cea6cfdf6b8de9fe7d7008c5",
+      "app": "com.android.settings",
+      "title": "Battery",
+      "layout": "button,text|title",
+      "controls": [
+        "Battery usage",
+        "Battery Saver",
+        "Battery percentage"
+      ]
+    },
+    {
+      "key": "k052afa6c8153a3b72e08709945b5b4a0",
+      "app": "com.android.settings",
+      "title": "System",
+      "layout": "button,text|title",
+      "controls": [
+        "Languages",
+        "Keyboard",
+        "Gestures",
+        "Date & time",
+        "System update"
+      ]
+    },
+    {
+      "key": "k0335cf60da02bcbfc8bf8e1024a10258",
+      "app": "com.android.settings",
+      "title": "About phone",
+      "layout": "text|title",
+      "controls": [
+        "Android version",
+        "Model",
+        "Build number"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "k74cb110bc2c8550a206dc353328ada36",
+      "app": "com.android.settings",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Network & internet"
+      },
+      "to": "kd7e7a4aa994064d6cc805e3488728def",
+      "count": 3
+    },
+    {
+      "from": "kd7e7a4aa994064d6cc805e3488728def",
+      "app": "com.android.settings",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Internet"
+      },
+      "to": "k70083afa36fd8eedab528372a9c7cdc8",
+      "count": 3
+    },
+    {
+      "from": "k74cb110bc2c8550a206dc353328ada36",
+      "app": "com.android.settings",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Connected devices"
+      },
+      "to": "k63d77177ab58ec6d593f216ef7126f17",
+      "count": 2
+    },
+    {
+      "from": "k63d77177ab58ec6d593f216ef7126f17",
+      "app": "com.android.settings",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Connection preferences"
+      },
+      "to": "k952c23b66fe2b600b2096c01774c0ad2",
+      "count": 2
+    },
+    {
+      "from": "k74cb110bc2c8550a206dc353328ada36",
+      "app": "com.android.settings",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Apps"
+      },
+      "to": "k9a59d79f7f16f0820edc0436eef0789d",
+      "count": 2
+    },
+    {
+      "from": "k74cb110bc2c8550a206dc353328ada36",
+      "app": "com.android.settings",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Display & touch"
+      },
+      "to": "k633a7160b14d2019113ae6c38e9d6328",
+      "count": 2
+    },
+    {
+      "from": "k74cb110bc2c8550a206dc353328ada36",
+      "app": "com.android.settings",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Battery"
+      },
+      "to": "k98ee8053cea6cfdf6b8de9fe7d7008c5",
+      "count": 1
+    },
+    {
+      "from": "k74cb110bc2c8550a206dc353328ada36",
+      "app": "com.android.settings",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "System"
+      },
+      "to": "k052afa6c8153a3b72e08709945b5b4a0",
+      "count": 1
+    },
+    {
+      "from": "k74cb110bc2c8550a206dc353328ada36",
+      "app": "com.android.settings",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "About phone"
+      },
+      "to": "k0335cf60da02bcbfc8bf8e1024a10258",
+      "count": 1
+    }
+  ]
+}

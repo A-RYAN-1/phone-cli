@@ -1,7 +1,8 @@
 //! Stdio JSON-RPC 2.0 MCP server (`phone mcp`).
 //!
 //! Handles `initialize`, `notifications/initialized`, `ping`, `tools/list`, and `tools/call`
-//! for all 11 phone tools, working identically locally or with `--cloud`.
+//! for all 15 phone tools (plus backwards-compatible `phone_cdp` alias), working identically
+//! locally or with `--cloud`.
 
 use std::io::{self, BufRead, Write};
 
@@ -10,13 +11,16 @@ use lusor_format::Platform;
 use serde_json::{json, Value};
 
 use crate::cli::{
-    normalize_press_key_name, CdpAction, Command, Direction, DoctorTarget, GlobalOptions,
-    SwipeSpec, TapSpec, TypeSpec, VERSION,
+    normalize_press_key_name, BrowserProtocol, CdpAction, Command, Direction, DoctorTarget,
+    GlobalOptions, MapAction, MapInput, MapShowFormat, OutputFormat, SwipeSpec, TapSpec, TypeSpec,
+    VERSION,
 };
 use crate::dispatch_command;
 use crate::output::{CliError, CommandOutput, EXIT_OK};
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
+const MCP_MAP_PATH_REJECTED_MSG: &str =
+    "phone_map_* over MCP accepts inline 'map' JSON only and does not read host files; use CLI 'phone map ... <path>' locally";
 
 /// Runs the stdio MCP JSON-RPC 2.0 loop until EOF on stdin.
 #[must_use]
@@ -138,6 +142,14 @@ where
         .cloned()
         .unwrap_or_else(|| json!({}));
 
+    if matches!(
+        name,
+        "phone_map_show" | "phone_map_route" | "phone_map_validate"
+    ) && args.as_object().is_some_and(|obj| obj.contains_key("path"))
+    {
+        return jsonrpc_error(req_id, -32602, MCP_MAP_PATH_REJECTED_MSG);
+    }
+
     let (global, cmd) = match parse_mcp_tool_call(name, &args, defaults) {
         Ok(pair) => pair,
         Err(err) => {
@@ -253,7 +265,26 @@ pub fn parse_mcp_tool_call(
                 .get("interactive")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            if let Some(raw_fmt) = args.get("format").and_then(Value::as_str) {
+                let fmt = OutputFormat::parse(raw_fmt)?;
+                global.format = fmt;
+                global.format_explicit = true;
+                global.json = fmt == OutputFormat::Json;
+            }
             Command::Snapshot { interactive }
+        }
+        "phone_read" => {
+            let interactive = args
+                .get("interactive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if let Some(raw_fmt) = args.get("format").and_then(Value::as_str) {
+                let fmt = OutputFormat::parse(raw_fmt)?;
+                global.format = fmt;
+                global.format_explicit = true;
+                global.json = fmt == OutputFormat::Json;
+            }
+            Command::Read { interactive }
         }
         "phone_tap" => Command::Tap(parse_mcp_tap(args)?),
         "phone_type" => Command::Type(parse_mcp_type(args)?),
@@ -306,7 +337,7 @@ pub fn parse_mcp_tool_call(
                 .unwrap_or(path.is_none());
             Command::Screenshot { path, base64 }
         }
-        "phone_cdp" => {
+        "phone_browser" | "phone_cdp" => {
             let action = args
                 .get("action")
                 .and_then(Value::as_str)
@@ -322,7 +353,29 @@ pub fn parse_mcp_tool_call(
                 .map(ToString::to_string);
             let cdp = match action {
                 "tabs" => CdpAction::Tabs { port },
-                "ws" => CdpAction::Ws { port },
+                "ws" => {
+                    let protocol = match args.get("protocol").and_then(Value::as_str) {
+                        Some(raw) if !raw.trim().is_empty() => Some(BrowserProtocol::parse(raw)?),
+                        _ => None,
+                    };
+                    let raw_compat = args
+                        .get("cdpCompat")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if protocol == Some(BrowserProtocol::Webkit) && raw_compat {
+                        return Err(CliError::bad_request(
+                            "bad_request",
+                            "cannot combine protocol=\"webkit\" with cdpCompat=true",
+                        ));
+                    }
+                    let cdp_compat = raw_compat || protocol == Some(BrowserProtocol::Cdp);
+                    CdpAction::Ws {
+                        port,
+                        tab,
+                        protocol,
+                        cdp_compat,
+                    }
+                }
                 "eval" => {
                     let expression = args
                         .get("expression")
@@ -350,14 +403,100 @@ pub fn parse_mcp_tool_call(
                         tab,
                     }
                 }
+                "call" => {
+                    let method = args
+                        .get("method")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            CliError::bad_request("bad_request", "method is required for call")
+                        })?
+                        .to_string();
+                    let params = match args.get("params") {
+                        None | Some(Value::Null) => json!({}),
+                        Some(obj @ Value::Object(_)) => obj.clone(),
+                        Some(_) => {
+                            return Err(CliError::bad_request(
+                                "bad_request",
+                                "params must be a JSON object",
+                            ));
+                        }
+                    };
+                    CdpAction::Call {
+                        method,
+                        params,
+                        port,
+                        tab,
+                    }
+                }
                 other => {
                     return Err(CliError::bad_request(
                         "bad_request",
-                        format!("unknown cdp action \"{other}\""),
+                        format!("unknown browser action \"{other}\""),
                     ));
                 }
             };
             Command::Cdp(cdp)
+        }
+        "phone_map_show" => {
+            let input = parse_mcp_map_input(args)?;
+            let format = match args.get("format").and_then(Value::as_str) {
+                Some(raw) if !raw.trim().is_empty() => Some(MapShowFormat::parse(raw)?),
+                _ => None,
+            };
+            Command::Map(MapAction::Show { input, format })
+        }
+        "phone_map_route" => {
+            let input = parse_mcp_map_input(args)?;
+            let to = args
+                .get("to")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| CliError::bad_request("bad_request", "to is required"))?
+                .to_string();
+            let app = args
+                .get("app")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let from_title = args
+                .get("fromTitle")
+                .or_else(|| args.get("from_title"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let max_depth = match args.get("maxDepth").or_else(|| args.get("max_depth")) {
+                None | Some(Value::Null) => None,
+                Some(val) => {
+                    let parsed = val
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .filter(|&d| (1..=8).contains(&d))
+                        .ok_or_else(|| {
+                            CliError::bad_request(
+                                "bad_request",
+                                "maxDepth must be an integer between 1 and 8",
+                            )
+                        })?;
+                    Some(parsed)
+                }
+            };
+            Command::Map(MapAction::Route {
+                input,
+                to,
+                app,
+                from_title,
+                max_depth,
+            })
+        }
+        "phone_map_validate" => {
+            let input = parse_mcp_map_input(args)?;
+            let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(false);
+            Command::Map(MapAction::Validate { input, strict })
         }
         other => {
             return Err(CliError::bad_request(
@@ -524,7 +663,29 @@ fn parse_mcp_swipe(args: &Value) -> Result<SwipeSpec, CliError> {
     ))
 }
 
-/// Returns the list of 11 MCP tool definitions exposed by `phone mcp`.
+fn parse_mcp_map_input(args: &Value) -> Result<MapInput, CliError> {
+    if args.as_object().is_some_and(|obj| obj.contains_key("path")) {
+        return Err(CliError::bad_request(
+            "invalid_params",
+            MCP_MAP_PATH_REJECTED_MSG,
+        ));
+    }
+    let Some(map_val) = args.get("map").filter(|v| !v.is_null()) else {
+        return Err(CliError::bad_request(
+            "bad_request",
+            "map (JSON object) is required",
+        ));
+    };
+    if !map_val.is_object() {
+        return Err(CliError::bad_request(
+            "bad_request",
+            "map must be a JSON object",
+        ));
+    }
+    Ok(MapInput::Inline(map_val.clone()))
+}
+
+/// Returns the list of 15 MCP tool definitions exposed by `phone mcp`.
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn mcp_tool_definitions() -> Vec<Value> {
@@ -560,6 +721,22 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "interactive": { "type": "boolean" },
+                    "format": { "type": "string", "enum": ["compact", "markdown", "json"] },
+                    "device": { "type": "string" },
+                    "platform": { "type": "string", "enum": ["ios", "android"] },
+                    "cloud": { "type": "boolean" },
+                    "session": { "type": "string" }
+                }
+            }),
+        ),
+        tool_def(
+            "phone_read",
+            "Read the current phone screen as clean Markdown with generational seq and e0..eN refs.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "interactive": { "type": "boolean" },
+                    "format": { "type": "string", "enum": ["markdown", "compact", "json"] },
                     "device": { "type": "string" },
                     "platform": { "type": "string", "enum": ["ios", "android"] },
                     "cloud": { "type": "boolean" },
@@ -692,20 +869,63 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
             }),
         ),
         tool_def(
-            "phone_cdp",
-            "Inspect or evaluate Android Chrome/WebView or iOS CDP (tabs, ws, eval, url).",
+            "phone_browser",
+            "Inspect or drive iOS 27+ Safari/WebView (WebKit Inspector + optional CDP compat bridge) or Android Chrome/WebView CDP (tabs, ws, url, eval, call).",
             json!({
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["tabs", "ws", "eval", "url"] },
+                    "action": { "type": "string", "enum": ["tabs", "ws", "url", "eval", "call"] },
                     "expression": { "type": "string" },
                     "url": { "type": "string" },
+                    "method": { "type": "string" },
+                    "params": { "type": "object" },
                     "tab": { "type": "string" },
                     "port": { "type": "integer" },
+                    "protocol": { "type": "string", "enum": ["webkit", "cdp"] },
+                    "cdpCompat": { "type": "boolean" },
                     "device": { "type": "string" },
                     "platform": { "type": "string", "enum": ["ios", "android"] },
                     "cloud": { "type": "boolean" }
+                }
+            }),
+        ),
+        tool_def(
+            "phone_map_show",
+            "Read-only rendering of an inline canonical app-map.json as compact text, Markdown, JSON, or Mermaid flowchart.",
+            json!({
+                "type": "object",
+                "required": ["map"],
+                "properties": {
+                    "map": { "type": "object", "description": "Inline canonical app-map.json object." },
+                    "format": { "type": "string", "enum": ["compact", "markdown", "json", "mermaid"] }
+                }
+            }),
+        ),
+        tool_def(
+            "phone_map_route",
+            "Read-only BFS route lookup across an inline canonical app-map.json to reach a target step label.",
+            json!({
+                "type": "object",
+                "required": ["map", "to"],
+                "properties": {
+                    "map": { "type": "object", "description": "Inline canonical app-map.json object." },
+                    "to": { "type": "string", "description": "Target control or step label to route to." },
+                    "app": { "type": "string", "description": "Optional app package or bundle identifier." },
+                    "fromTitle": { "type": "string", "description": "Optional starting screen title." },
+                    "maxDepth": { "type": "integer", "minimum": 1, "maximum": 8 }
+                }
+            }),
+        ),
+        tool_def(
+            "phone_map_validate",
+            "Read-only schema, referential integrity, and PII/secret validation of an inline canonical app-map.json.",
+            json!({
+                "type": "object",
+                "required": ["map"],
+                "properties": {
+                    "map": { "type": "object", "description": "Inline canonical app-map.json object." },
+                    "strict": { "type": "boolean", "description": "Require sanitized == true, canonical SHA-256 screen keys, no unknown fields, and reject raw point edges." }
                 }
             }),
         ),

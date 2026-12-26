@@ -1,0 +1,75 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "luma",
+  "name": "phone-cli",
+  "description": "Unified zero-LLM-key CLI and MCP server for controlling real iPhones and Android devices locally or on Lusor Cloud.",
+  "colors": {
+    "primary": "#111111",
+    "light": "#FAFAFA",
+    "dark": "#111111"
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "GitHub",
+        "href": "https://github.com/lusor-ai/phone-cli"
+      },
+      {
+        "label": "Lusor Cloud",
+        "href": "https://lusor.ai"
+      }
+    ]
+  },
+  "navigation": {
+    "groups": [
+      {
+        "group": "Get Started",
+        "pages": [
+          "index",
+          "quickstart"
+        ]
+      },
+      {
+        "group": "Platforms",
+        "pages": [
+          "platforms/ios",
+          "platforms/android"
+        ]
+      },
+      {
+        "group": "Commands",
+        "pages": [
+          "commands/reference",
+          "commands/browser"
+        ]
+      },
+      {
+        "group": "Agents & Cloud",
+        "pages": [
+          "agents/mcp-and-skills",
+          "cloud",
+          "contributing"
+        ]
+      }
+    ]
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/lusor-ai/phone-cli",
+      "discord": "https://discord.gg/9tET4gQPV4",
+      "x": "https://x.com/lusor_ai"
+    }
+  },
+  "contextual": {
+    "options": [
+      "copy",
+      "view",
+      "chatgpt",
+      "claude"
+    ],
+    "display": "header"
+  },
+  "interaction": {
+    "drilldown": false
+  }
+}

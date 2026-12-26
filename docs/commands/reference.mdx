@@ -1,0 +1,355 @@
+---
+title: "Command reference"
+description: "Complete CLI reference for phone-cli global options, all 19 commands, selectors, key names, and version differences across published v0.1.0 and upcoming v0.1.1, v0.2.0, v0.3.0, and v0.4.0 releases."
+---
+
+Every command can be invoked as `phone` or `phone-cli`. Global options are accepted anywhere on the command line, before or after the command name.
+
+## Release availability
+
+Published npm `v0.1.0` and the public `github.com/lusor-ai/phone-cli` repository ship the core control verbs, `phone cdp`, `phone skill`, and `phone mcp` (11 tools). Features labeled upcoming below are not yet published to npm or `github.com/lusor-ai/phone-cli`:
+
+- **Upcoming `v0.1.1`.** Embeds and installs all 4 skill docs (`SKILL.md`, `onboarding.md`, `install.md`, `setup-prompt.md`) during `phone skill install`.
+- **Upcoming `v0.2.0`.** Adds `phone read [-i]` for clean Markdown screen output by default, `--format <compact|markdown|json>` (alias `md`), `phone browser` as the primary browser inspection command (keeping `phone cdp` as an alias), `phone browser call <method> [params-json]`, and an iOS 27+ Safari and WebView loopback WebKit Inspector WebSocket bridge (`phone browser ws`, `--protocol <webkit|cdp>`, and `--cdp-compat`), plus MCP tools `phone_read` and `phone_browser`.
+- **Upcoming `v0.3.0`.** Adds `phone map <show|route|validate|sanitize|record>`, `phone walk`, `phone live`, and 3 read-only inline-map MCP tools (`phone_map_show`, `phone_map_route`, `phone_map_validate`).
+- **Upcoming `v0.4.0`.** Adds `phone record` for local session recording (timestamped `steps.json`, PNG keyframes, optional `recording.mp4`, `audio.wav`, `--sanitize`, and `replay.sh`) and `phone watch` for offline recording and video analysis (scene changes, pure-Rust stall and period 2 to 4 cycle loop detection, optional local `tesseract` OCR, optional local Whisper transcription, and opt-in BYOK vision OCR).
+
+## Global options
+
+| Option | Description | Available in |
+| --- | --- | --- |
+| `-d, --device <id>` | Target a specific Android serial, iOS UDID, or Lusor Cloud device ID. | `v0.1.0` |
+| `--platform <ios\|android>` | Restrict device selection to `ios` (also accepts `iphone`) or `android`. | `v0.1.0` |
+| `--wda-url <url>` | Connect to a WebDriverAgent endpoint over an isolated tunnel, USB `iproxy`, or iOS Simulator. | `v0.1.0` |
+| `--cloud` | Run the command against Lusor Cloud Phones using `LUSOR_API_KEY`. | `v0.1.0` |
+| `--session <name>`, `--id <name>` | Override the default per-device session stored in `~/.phone-cli/sessions/`. | `v0.1.0` |
+| `--format <compact\|markdown\|json>` | Select output format (`compact`, `markdown`, `md`, or `json`; `phone map show` also accepts `mermaid` in upcoming `v0.3.0`). Cannot be combined with `--json` unless `--format json` is passed. | Upcoming in `v0.2.0` |
+| `--json` | Emit structured JSON output on every command instead of compact text. | `v0.1.0` |
+| `-V, --version` | Print the CLI version. | `v0.1.0` |
+| `-h, --help` | Show root or command-specific usage help. | `v0.1.0` |
+
+## Device discovery and health
+
+### `phone devices`
+
+Lists connected local iPhones and Android devices, or workspace phones when `--cloud` is set. Takes no positional arguments.
+
+```bash
+phone devices
+phone devices --platform ios
+phone devices --cloud
+```
+
+### `phone doctor [ios|android|cloud]`
+
+Checks local iOS 27+ and Android `adb` readiness, or Lusor Cloud credentials and connectivity. Pass at most one optional target (`ios`, `iphone`, `android`, or `cloud`).
+
+```bash
+phone doctor
+phone doctor ios
+phone doctor android
+phone doctor cloud
+```
+
+## Reading the screen
+
+### `phone snapshot` (alias `phone tree`)
+
+Reads the active UI accessibility tree and stamps a monotonic `seq` number plus `e0..eN` element refs. Emits compact text by default.
+
+- `-i`, `--interactive`: Filter output to interactive elements while keeping stamped refs intact.
+
+```bash
+phone snapshot
+phone snapshot -i
+phone tree -i
+```
+
+### `phone read` (upcoming in `v0.2.0`)
+
+Not yet published to npm or the public repository. Reads the active UI accessibility tree and formats it as clean Markdown by default. Pass `--format compact` or `--json` to override the output format.
+
+- `-i`, `--interactive`: Filter output to interactive elements while keeping stamped refs intact.
+
+```bash
+phone read
+phone read -i
+phone read --format compact
+```
+
+### `phone screenshot [path] [--base64]`
+
+Captures the current screen as a PNG image. Saves to `path` (or a default file path when omitted), or prints base64-encoded PNG data with `--base64`. Accepts at most one output path.
+
+```bash
+phone screenshot
+phone screenshot ./screen.png
+phone screenshot --base64
+```
+
+## Targeting and actions
+
+### `phone tap`
+
+Taps an element by generational snapshot ref, exact coordinates, or a 0-based live selector.
+
+```bash
+# By snapshot ref (with optional monotonic --seq guard)
+phone tap e4
+phone tap e4 --seq 12
+phone tap --ref e4 --seq 12
+
+# By non-negative integer coordinates
+phone tap 200 420
+
+# By 0-based live selector (pass only one of --text, --desc, or --res)
+phone tap --text "Settings"
+phone tap --desc "Search" --index 0
+phone tap --res "com.example:id/submit"
+```
+
+Option rules verified by the parser:
+
+- Do not combine `--text`, `--desc`, or `--res` with each other, with `--ref`, with positional coordinates, or with `--seq`.
+- `--index <n>` requires `--text`, `--desc`, or `--res` and uses 0-based indexing.
+- `--seq <n>` cannot be combined with `x y` coordinates.
+
+### `phone type`
+
+Types non-empty ASCII or Unicode text into the currently focused field or into a targeted element.
+
+```bash
+phone type "hello world"
+phone type "search query" --ref e7 --seq 12 --clear --submit
+phone type "alice@example.com" --text "Email" --clear
+phone type "hello" --desc "Message input" --index 0
+phone type "12345" --res "com.example:id/code"
+```
+
+Options:
+
+- `--ref <eN>` and optional `--seq <n>`: Focus and fill a snapshot ref with optional staleness protection.
+- `--text <val>`, `--desc <val>`, or `--res <val>` and optional `--index <n>`: Focus and fill a live 0-based selector.
+- `--clear`: Clear the field before typing.
+- `--submit`: Send Enter after typing.
+
+Pass at most one target (`--ref`, `--text`, `--desc`, or `--res`). `--seq` requires `--ref`, and `--index` requires `--text`, `--desc`, or `--res`.
+
+### `phone swipe`
+
+Swipes by cardinal direction (`up`, `down`, `left`, `right`) or explicit non-negative coordinates (`x1 y1 x2 y2`).
+
+- `--ms <n>`: Swipe duration in milliseconds (`1` to `60000`, default `300`).
+
+```bash
+phone swipe up --ms 300
+phone swipe left
+phone swipe 200 700 200 200 --ms 300
+```
+
+### `phone scroll`
+
+Scrolls in a cardinal direction (`up`, `down`, `left`, `right`).
+
+- `--amount <n>`: Fraction of the screen dimension to travel (recommended `0.05` to `0.95`, accepted `(0.0, 1.0]`, default `0.6`).
+
+```bash
+phone scroll down
+phone scroll down --amount 0.6
+phone scroll up --amount 0.4
+```
+
+### `phone press <key>`
+
+Sends a single hardware or navigation key.
+
+| Canonical key | Accepted aliases | Platform notes |
+| --- | --- | --- |
+| `home` | `home` | iOS and Android |
+| `back` | `back` | Android |
+| `enter` | `enter`, `return` | iOS and Android |
+| `backspace` | `backspace`, `delete`, `del` | iOS and Android |
+| `tab` | `tab` | iOS and Android |
+| `escape` | `escape`, `esc` | iOS and Android |
+| `up` | `up`, `arrow-up`, `arrow_up`, `arrowup` | iOS and Android |
+| `down` | `down`, `arrow-down`, `arrow_down`, `arrowdown` | iOS and Android |
+| `left` | `left`, `arrow-left`, `arrow_left`, `arrowleft` | iOS and Android |
+| `right` | `right`, `arrow-right`, `arrow_right`, `arrowright` | iOS and Android |
+| `recent` | `recent`, `recents`, `app_switcher`, `app-switcher` | Android |
+| `search` | `search` | iOS and Android |
+| `volume-up` | `volume-up`, `volume_up`, `vol-up`, `volup` | iOS and Android |
+| `volume-down` | `volume-down`, `volume_down`, `vol-down`, `voldown` | iOS and Android |
+| `power` | `power`, `lock` | iOS and Android |
+
+```bash
+phone press home
+phone press back
+phone press enter
+```
+
+### `phone open <app-or-url>`
+
+Launches an app by bundle ID, Android package name, app alias, or opens a URL.
+
+```bash
+phone open com.apple.Preferences
+phone open com.android.settings
+phone open https://example.com
+```
+
+## Browser inspection
+
+### `phone browser` (upcoming in `v0.2.0`) and `phone cdp` (`v0.1.0`)
+
+Inspects mobile browser tabs and WebViews over Android Chrome DevTools Protocol (CDP), with built-in iOS 27+ WebKit Inspector support planned for `v0.2.0`. In published `v0.1.0`, use `phone cdp` for Android Chrome and WebViews. In the upcoming `v0.2.0` release (not yet published to npm or the public repository), `phone browser` becomes the primary command and `phone cdp` remains an alias.
+
+| Subcommand | Available in | `--port <n>` | `--tab <id-or-index>` | `--protocol <webkit\|cdp>` / `--cdp-compat` | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `tabs` | `v0.1.0` | Yes (`1` to `65535`) | No | No | Lists inspectable browser and WebView tabs. |
+| `ws` | `v0.1.0` (Android and `--cloud`); upcoming in `v0.2.0` (iOS 27+ bridge) | Yes (`1` to `65535`) | Yes | Yes (upcoming in `v0.2.0`) | Prints or serves a loopback WebSocket endpoint. Cannot combine `--protocol webkit` with `--cdp-compat`. |
+| `url [new-url]` | `v0.1.0` | Yes (`1` to `65535`) | Yes | No | Reads the active tab URL, or navigates when `new-url` is passed. |
+| `eval <js>` | `v0.1.0` | Yes (`1` to `65535`) | Yes | No | Evaluates a required JavaScript expression in the selected tab. |
+| `call <method> [params-json]` | Upcoming in `v0.2.0` | Yes (`1` to `65535`) | Yes | No | Calls a raw JSON-RPC method with an optional JSON object parameter (defaults to `{}`). |
+
+In `--cloud` mode, only `phone --cloud --device <id> cdp ws` (or `phone --cloud --device <id> browser ws` in upcoming `v0.2.0`) is supported for Cloud Android. `tabs`, `url`, `eval`, and `call` are local-only. See [Browser and CDP](/commands/browser) for full examples.
+
+## App maps, local walking, and Live View (upcoming in `v0.3.0`)
+
+The commands in this section are planned for upcoming `v0.3.0` and are not yet published to npm or `github.com/lusor-ai/phone-cli`.
+
+### `phone map <show|route|validate|sanitize|record>`
+
+Inspects, routes, validates, scrubs, or records canonical `app-map.json` v1 screen graphs.
+
+| Subcommand | Usage | Description |
+| --- | --- | --- |
+| `show` | `phone map show <path> [--format compact\|markdown\|json\|mermaid]` | Render screens and edges as compact text, Markdown, JSON, or a Mermaid `flowchart LR` diagram (`--format mermaid` is valid only with `phone map show` and cannot be combined with `--json`). |
+| `route` | `phone map route <path> --to <target> [--app <app>] [--from-title <title>] [--max-depth <1..8>]` | Run deterministic shortest-path BFS up to depth 8 to reach `<target>`. |
+| `validate` | `phone map validate <path> [--strict]` | Verify JSON schema, referential integrity, and PII or secret absence. `--strict` also requires `sanitized: true`, canonical SHA-256 screen keys, no unknown fields, and no raw `point` edges. |
+| `sanitize` | `phone map sanitize <in-path> [--out <out-path> \| --in-place] [--drop-points]` | Strip `session_id`, redact emails, phone numbers, card-like numbers, JWTs, bearer tokens, and API keys, drop raw `point` edges (`--drop-points` is enabled by default), recompute SHA-256 keys, and set `sanitized: true`. `-i` is an alias for `--in-place` (cannot be combined with `--out`). |
+| `record` | `phone map record [--out <path>] [--steps <1..1000>] [--interval-ms <50..60000>] [--sanitize]` | Poll a connected local phone (`--steps` default `10`, `--interval-ms` default `1000`) while you navigate manually, writing transitions atomically. Local-only (rejects `--cloud`). |
+
+```bash
+phone map show app_maps/android-settings/app-map.json --format mermaid
+phone map route app_maps/android-settings/app-map.json --to "Internet" --max-depth 4
+phone map validate app_maps/android-settings/app-map.json --strict
+phone map sanitize /tmp/raw-map.json --out /tmp/clean-map.json
+phone map record --steps 15 --interval-ms 1000 --out /tmp/raw-map.json --sanitize
+```
+
+### `phone walk`
+
+Explores a connected local iPhone or Android app via deterministic BFS with zero LLM API keys, skips destructive, authentication, payment, communication, and back controls using a built-in denylist, and persists atomic `0600` checkpoints. Local-only (rejects `--cloud`).
+
+Options:
+
+- `--app <app-or-alias>`: Launch an app alias, bundle ID, or package name before walking.
+- `--max-steps <1..500>`: Maximum tap steps to execute (default `20`).
+- `--max-depth <1..8>`: Maximum BFS depth from the starting screen (default `3`).
+- `--out <path>`: Write the resulting `app-map.json` to `<path>`.
+- `--checkpoint <path>`: Write an atomic resume checkpoint after each step.
+- `--resume <path>`: Load a prior checkpoint and continue without repeating visited `(screen_key, label)` actions.
+- `--sanitize`: Run `phone map sanitize` on the final map before writing or printing.
+- `--dry-run`: Snapshot the current screen and list candidate and denylisted controls without tapping.
+
+```bash
+phone walk --app com.android.settings --dry-run
+phone walk --app com.android.settings --max-steps 20 --max-depth 3 \
+  --checkpoint /tmp/walk.checkpoint.json \
+  --out /tmp/app-map.json --sanitize
+phone walk --resume /tmp/walk.checkpoint.json --out /tmp/app-map.json
+```
+
+### `phone live`
+
+Serves a self-contained browser Live View bound strictly to `127.0.0.1` for a connected local iPhone or Android phone, with interactive element overlays (`seq` and `e0..eN`), per-launch CSRF token and loopback `Host` and `Origin` checks, and copyable shell-quoted `phone` commands for every action. Local-only (rejects `--cloud`; use the hosted Cloud Live View in the Lusor dashboard for Cloud Phones).
+
+Options:
+
+- `--port <0..65535>`: Loopback port to bind (`0` or omitted binds an ephemeral port).
+- `--interval-ms <100..10000>`: Frame and snapshot polling interval in milliseconds (default `500`).
+- `--read-only`: Disable interactive control endpoints (`POST /action` always returns `403`).
+- `--open`: Open the loopback Live View URL in your default browser after startup.
+
+```bash
+phone live
+phone live --read-only
+phone live --port 9234 --interval-ms 500 --open
+```
+
+## Recording and offline analysis (upcoming in `v0.4.0`)
+
+The commands in this section are planned for upcoming `v0.4.0` and are not yet published to npm or `github.com/lusor-ai/phone-cli`.
+
+### `phone record`
+
+Records timestamped UI hierarchy snapshots (`seq`, `app`, `title`, canonical `screenKey`, and interactive controls) and PNG keyframes (`frames/step-0001.png` plus `SHA-256` digests) into a private `0700` output directory with atomic `0600` `steps.json` using relative paths only. Local-only (rejects `--cloud`).
+
+Options:
+
+- `--out <dir>`: Output directory (defaults to `./phone-recording-<unix-ms>`).
+- `--max-steps <1..500>`: Maximum number of steps to capture (default `30`).
+- `--interval-ms <200..10000>`: Delay between steps in milliseconds (default `1000`).
+- `--duration-s <1..600>`: Optional maximum recording duration in seconds.
+- `--video`: Record or stitch `<out>/recording.mp4` (uses Android `adb screenrecord` or `ffmpeg` frame stitching).
+- `--audio`: Capture host audio into `<out>/audio.wav` (and mux with `recording.mp4` when `--video` is also set).
+- `--audio-device <name>`: Explicit host audio input device name (requires `--audio`).
+- `--sanitize`: Redact PII and secrets before writing `steps.json` and `replay.sh`.
+- `--script`: Emit an executable `0700` shell-quoted `<out>/replay.sh` script.
+
+If a recording process is forcibly terminated mid-run, use a fresh `--out` directory or remove `.phone-record.lock` only after confirming no recorder is running.
+
+```bash
+phone record --out ./recording --max-steps 30 --interval-ms 1000 --sanitize --script
+phone record --out ./recording-media --duration-s 30 --video --audio --audio-device default
+```
+
+### `phone watch <recording-dir-or-video>`
+
+Analyzes a `phone record` directory (`steps.json` and `frames/`) or a standalone video file (`.mp4`, `.mov`, `.webm`, `.mkv`, `.avi`) offline for scene changes and stall or period 2 to 4 alternating cycle loops in pure Rust, plus optional local OCR, local audio transcription, or opt-in BYOK vision OCR. Local-only and CLI-only (rejects `--cloud`). Makes zero network calls unless `--ocr byok` is explicitly enabled with an `https://` or loopback `http://` `--byok-url` (`127.0.0.1`, `localhost`, or `[::1]`), `--byok-model <name>`, and `PHONE_CLI_API_KEY` or `OPENAI_API_KEY`.
+
+Options:
+
+- `--ocr <auto|tesseract|byok|none>`: OCR mode (default `auto`, which uses local `tesseract` if installed on `PATH` and skips cleanly otherwise).
+- `--transcribe <auto|whisper|none>`: Audio transcription mode (default `auto`, which uses local `whisper-cli` or `whisper` only when `PHONE_CLI_WHISPER_MODEL` points to a local model file and audio exists, keeping offline mode download-free).
+- `--byok-url <url>`: Vision chat/completions endpoint URL (`https://` or loopback `http://` only; requires `--ocr byok`, `--byok-model <name>`, and `PHONE_CLI_API_KEY` or `OPENAI_API_KEY`).
+- `--byok-model <name>`: Vision model name for BYOK OCR (required when `--ocr byok` is set).
+- `--max-frames <1..500>`: Maximum frames to analyze (default `60`).
+- `--fps <0.1..10.0>`: Keyframe extraction rate for standalone videos (default `1.0`).
+- `--loop-threshold <2..20>`: Minimum consecutive repetitions required to report a stall or cycle loop (default `3`).
+- `--out <path>`: Write the rendered report atomically (`0600`) to `<path>`.
+- `--format <compact|markdown|json>`: Output format (global option; also supports `--json`).
+
+```bash
+phone watch ./recording
+phone watch ./demo.mp4 --fps 1.0 --max-frames 60 --loop-threshold 3 --ocr auto --transcribe auto --format markdown --out ./report.md
+phone watch ./recording --ocr byok --byok-url https://your-endpoint.example/v1 --byok-model vision-model --format json
+```
+
+## Agent skills and MCP
+
+### `phone skill [show|install]`
+
+Prints or installs the bundled `phone-cli` agent skill. Omitting the subcommand defaults to `show`.
+
+- `--agent <claude|codex|cursor|openclaw|hermes|pi>`: Select a coding agent destination (valid with `install` only). For Claude Code, always pass `--agent claude`. Omitting `--agent` writes `.agents/skills/phone/SKILL.md`, which Claude Code does not discover automatically.
+- `--scope <user|project>`: Install into your home directory (`user`, default) or current workspace (`project`).
+- `--target <dir>`: Install into an explicit directory (valid with `install` only).
+
+```bash
+phone skill show
+phone skill install --agent claude --scope user
+phone skill install --agent codex --scope user
+phone skill install --target ./custom-skills
+```
+
+### `phone mcp`
+
+Starts the stdio JSON-RPC 2.0 MCP server. Accepts global device and `--cloud` options, and takes no positional arguments. Exposes 11 tools in published `v0.1.0`, expanding to 16 supported tool names across upcoming `v0.2.0` (`phone_read`, `phone_browser` with `phone_cdp` alias) and `v0.3.0` (inline-only `phone_map_show`, `phone_map_route`, `phone_map_validate`).
+
+```bash
+phone mcp
+phone mcp --cloud
+```
+
+See [MCP and agent skills](/agents/mcp-and-skills) for client setup snippets and tool lists.

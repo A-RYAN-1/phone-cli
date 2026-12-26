@@ -1,0 +1,170 @@
+---
+title: "MCP and agent skills"
+description: "Run the stdio phone mcp server, install the bundled phone-cli skill with phone skill install, or paste the universal setup prompt into your coding agent."
+---
+
+`phone-cli` works with coding agents in two ways: through flat CLI commands guided by the bundled `phone` skill, or through the built-in stdio JSON-RPC 2.0 MCP server (`phone mcp`). Both paths run locally with no model API key and no Lusor account, and both support `--cloud` when you want Lusor Cloud Phones.
+
+## Universal setup prompt
+
+Paste this prompt into Claude Code, Codex, Cursor, OpenClaw, Hermes, or Pi to install `phone-cli`, register its skill, and connect your phone:
+
+```text
+Install phone-cli (`npm install -g phone-cli`, or run each command below with `npx -y phone-cli`), register the skill for this client (`phone skill install --agent <claude|codex|cursor|openclaw|hermes|pi> --scope user`, or `phone skill install --target <client-skills-dir>` for another client skill path), run `phone doctor`, and walk me through connecting my iPhone or Android phone using https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/onboarding.md and https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/install.md.
+```
+
+## Bundled agent skill (`phone skill`)
+
+Inspect the skill text or install it for a specific coding agent:
+
+```bash
+phone skill show
+phone skill install
+phone skill install --agent claude --scope user
+phone skill install --agent codex --scope user
+phone skill install --agent cursor --scope project
+phone skill install --agent openclaw --scope user
+phone skill install --agent hermes --scope user
+phone skill install --agent pi --scope user
+phone skill install --target ./custom-skills-dir
+```
+
+### Version differences in `phone skill install`
+
+- **Published `v0.1.0` (npm and public repository).** Writes the embedded `SKILL.md` into the target skill directory.
+- **Upcoming `v0.1.1` release (not yet published to npm or the public repository).** Will embed and install all 4 files together: `SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`.
+
+### Default install paths
+
+`--scope` defaults to `user` (your home directory). Pass `--scope project` to install into the current working directory, or pass `--target <dir>` to override the destination.
+
+For Claude Code, always pass `--agent claude` (for example, `phone skill install --agent claude --scope user`). Omitting `--agent` writes `.agents/skills/phone/SKILL.md`, which Claude Code does not discover automatically.
+
+| `--agent` | `--scope user` path | `--scope project` path |
+| --- | --- | --- |
+| `claude` | `~/.claude/skills/phone/SKILL.md` | `./.claude/skills/phone/SKILL.md` |
+| `codex` | `~/.codex/skills/phone/SKILL.md` | `./.codex/skills/phone/SKILL.md` |
+| `cursor` | `~/.cursor/skills/phone/SKILL.md` | `./.cursor/skills/phone/SKILL.md` |
+| `openclaw` | `~/.openclaw/skills/phone/SKILL.md` | `./.openclaw/skills/phone/SKILL.md` |
+| `hermes` | `~/.hermes/skills/phone/SKILL.md` | `./.hermes/skills/phone/SKILL.md` |
+| `pi` | `~/.pi/agent/skills/phone/SKILL.md` | `./.pi/skills/phone/SKILL.md` |
+| Omitted | `~/.agents/skills/phone/SKILL.md` | `./.agents/skills/phone/SKILL.md` |
+
+## Stdio MCP server (`phone mcp`)
+
+`phone mcp` starts a stdio JSON-RPC 2.0 MCP server.
+
+- **Published `v0.1.0` (npm and public repository, 11 tools).** `phone_devices`, `phone_doctor`, `phone_snapshot`, `phone_tap`, `phone_type`, `phone_swipe`, `phone_scroll`, `phone_press`, `phone_open`, `phone_screenshot`, and `phone_cdp`.
+- **Upcoming `v0.2.0` release (+2 tool names, not yet published to npm).** Adds `phone_read` and exposes `phone_browser` while keeping `phone_cdp` as a backwards-compatible alias.
+- **Upcoming `v0.3.0` release (+3 inline-map tools, 16 tool names total, not yet published to npm).** Adds read-only `phone_map_show`, `phone_map_route`, and `phone_map_validate` (15 tools listed in `tools/list` plus the backwards-compatible `phone_cdp` alias). These three `phone_map_*` tools accept inline `map` JSON objects only and reject host file `path` arguments for safety; use local CLI `phone map` to read files from disk.
+
+Pass `--cloud` to `phone mcp` with `LUSOR_API_KEY` set in the process environment to drive Lusor Cloud Phones through the same `phone_*` tools.
+
+## Client MCP configurations
+
+### Claude Code
+
+```bash
+npm install -g phone-cli
+phone skill install --agent claude --scope user
+claude mcp add phone -- phone mcp
+```
+
+For Lusor Cloud Phones:
+
+```bash
+export LUSOR_API_KEY="lusor_..."
+claude mcp add phone-cloud -- phone mcp --cloud
+```
+
+Or add `.mcp.json` to your project:
+
+```json
+{
+  "mcpServers": {
+    "phone": {
+      "command": "phone",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### Codex
+
+```bash
+npm install -g phone-cli
+phone skill install --agent codex --scope user
+codex mcp add phone -- phone mcp
+```
+
+Or add to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.phone]
+command = "phone"
+args = ["mcp"]
+```
+
+Change `args` to `["mcp", "--cloud"]` with `LUSOR_API_KEY` exported to target Lusor Cloud Phones.
+
+### Cursor
+
+Add to `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project):
+
+```json
+{
+  "mcpServers": {
+    "phone": {
+      "command": "phone",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### OpenClaw
+
+Add under `mcp.servers` in `openclaw.json`:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "phone": {
+        "command": "phone",
+        "args": ["mcp"]
+      }
+    }
+  }
+}
+```
+
+### Hermes
+
+Add to `~/.hermes/config.yaml` with `trust: untrusted` so Hermes prompts for approval:
+
+```yaml
+mcp_servers:
+  phone:
+    command: "phone"
+    args: ["mcp"]
+    trust: untrusted
+```
+
+### Pi
+
+Add to `~/.pi/agent/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "phone": {
+      "command": "phone",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+To target Lusor Cloud Phones in Cursor, OpenClaw, Hermes, or Pi, change `args` to `["mcp", "--cloud"]` and set `LUSOR_API_KEY` in the client process environment.

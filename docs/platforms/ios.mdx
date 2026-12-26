@@ -1,0 +1,88 @@
+---
+title: "iOS"
+description: "Control real iPhones on iOS 27+ over USB, Wi-Fi, or Tailscale with zero Xcode, or target iOS 17 to 26 and iOS Simulators with --wda-url."
+---
+
+`phone-cli` supports two local iPhone paths. Real iPhones on iOS 27 and later work directly through the built-in zero-Xcode driver over USB, Wi-Fi, or Tailscale. iPhones running iOS 17 to 26 and iOS Simulators work through `--wda-url` with WebDriverAgent.
+
+## Built-in zero-Xcode iOS 27+
+
+Native iOS 27+ accessibility tree reading and HID touch and keyboard input are compiled directly into the single `phone` binary. You do not need Xcode, WebDriverAgent, Apple Developer signing, or a separate driver binary.
+
+### Connection paths
+
+- **USB.** Connect the iPhone with a cable for first-time pairing and direct CoreDevice tunnel control.
+- **Wi-Fi.** Once paired with your computer, connect over your local Wi-Fi network without a cable attached.
+- **Tailscale.** Reach a paired iPhone over your Tailscale tailnet using standard network routing.
+
+### Host prerequisites
+
+- **macOS.** No extra system service is required. Prebuilt npm `v0.1.0` binaries ship for Apple Silicon (`arm64`) and Intel (`x64`).
+- **Linux.** Install and start `usbmuxd` for USB discovery and initial pairing. Wi-Fi and Tailscale work over standard network access once paired. Prebuilt npm `v0.1.0` binaries ship for `x64`; build from source with Rust on `arm64`.
+
+```bash
+# Debian or Ubuntu
+sudo apt update && sudo apt install -y usbmuxd
+sudo systemctl enable --now usbmuxd
+```
+
+- **Windows.** Install **Apple Devices** from the Microsoft Store (or Apple Mobile Device Support via iTunes for Windows) so the Apple Mobile Device Service runs for USB discovery. Wi-Fi and Tailscale work over standard network access once paired. Windows requires building from source with Rust until prebuilt Windows release assets ship.
+
+### First-time iPhone setup
+
+1. Connect the iPhone over USB for initial pairing, or confirm it is already paired on the same Wi-Fi network or Tailscale tailnet.
+2. Unlock the iPhone, tap **Trust** on the "Trust This Computer?" prompt, and enter the passcode.
+3. Enable Developer Mode on the iPhone if it is off. Open **Settings**, **Privacy & Security**, **Developer Mode**, turn it on, restart the iPhone, and confirm the prompt after reboot.
+4. Run the iOS diagnostic check:
+
+```bash
+phone doctor ios
+```
+
+`phone doctor ios` verifies device discovery, trust status, Developer Mode, and automatic Developer Disk Image (DDI) mounting. Keep the iPhone unlocked and ensure your computer has internet access on the first run so `phone doctor ios` can fetch the matching DDI for your iOS build.
+
+### Verify a live iPhone snapshot
+
+```bash
+phone devices --platform ios
+phone snapshot -i --platform ios
+```
+
+If more than one iPhone is connected, pass `--device <udid>` (or `-d <udid>`). You can also set `PHONE_IOS_DRIVER_BIN` if you want to override the built-in iOS driver with an external binary.
+
+## Older iOS (iOS 17 to 26) and iOS Simulators
+
+For an iPhone running iOS 17 to 26 or for an iOS Simulator on a Mac with Xcode, pass `--wda-url <url>` to connect to a WebDriverAgent endpoint.
+
+Supported `--wda-url` connection paths:
+
+- **Isolated tunnel.** Forward WebDriverAgent over an encrypted CoreDevice tunnel or an SSH loopback forward.
+- **USB `iproxy`.** Forward port `8100` over USB with `iproxy 8100 8100`.
+- **iOS Simulator.** Point `--wda-url` at the local WebDriverAgent port running on the Simulator.
+
+```bash
+phone devices --wda-url http://127.0.0.1:8100
+phone snapshot -i --wda-url http://127.0.0.1:8100
+phone tap e3 --seq 1 --wda-url http://127.0.0.1:8100
+```
+
+<Note>
+  In published `v0.1.0`, `phone cdp` inspects Android Chrome and WebViews. Built-in iOS 27+ Safari and WebView inspection via `phone browser` (with `phone cdp` as an alias) is an upcoming `v0.2.0` feature not yet published to npm or the public repository, and it is not available through `--wda-url`.
+</Note>
+
+## Troubleshooting iOS
+
+### Screen is locked
+
+Unlock the iPhone with its passcode or Face ID, keep the screen awake during setup, and rerun `phone doctor ios`.
+
+### Trust prompt did not appear
+
+Unplug and reconnect the USB cable while the iPhone is unlocked. If the prompt still does not appear, open **Settings**, **General**, **Transfer or Reset iPhone**, **Reset**, **Reset Location & Privacy**, reconnect the cable, and tap **Trust**.
+
+### Developer Disk Image mount failed
+
+1. Keep the iPhone unlocked and check that your computer can reach the internet on the first run.
+2. Unplug the USB cable, wait 3 seconds, and plug it back in.
+3. On Linux, restart `usbmuxd` with `sudo systemctl restart usbmuxd`. On Windows, restart **Apple Mobile Device Service** in Services.
+4. Rerun `phone doctor ios`.

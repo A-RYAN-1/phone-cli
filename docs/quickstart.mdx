@@ -1,0 +1,132 @@
+---
+title: "Quickstart"
+description: "Install phone-cli, verify your connected phone with phone doctor, capture a snapshot, and run your first tap, type, open, and screenshot commands."
+---
+
+Install `phone-cli`, confirm your iPhone or Android device with `phone doctor`, and run your first deterministic actions in a few minutes. Local mode requires no Lusor account and no LLM API key.
+
+## Install phone-cli
+
+Install globally with npm (Node.js 18 or newer):
+
+```bash
+npm install -g phone-cli
+phone --version
+```
+
+You can also run any command without a global install via `npx`:
+
+```bash
+npx -y phone-cli --version
+```
+
+Global installation registers both `phone` and `phone-cli` as entry points to the same binary.
+
+### Prebuilt binaries vs source builds
+
+Published npm `v0.1.0` ships prebuilt binaries for a subset of desktop targets. Check your OS and architecture below:
+
+| Platform | Architecture | Install method in npm `v0.1.0` |
+| --- | --- | --- |
+| macOS | `arm64` (Apple Silicon) | Prebuilt binary via `npm install -g phone-cli` or `npx -y phone-cli` |
+| macOS | `x64` (Intel) | Prebuilt binary via `npm install -g phone-cli` or `npx -y phone-cli` |
+| Linux | `x64` | Prebuilt binary via `npm install -g phone-cli` or `npx -y phone-cli` |
+| Linux | `arm64` | Build from source with Rust (`cd phone-cli/crates && cargo build --release -p phone-cli`) |
+| Windows | `x64` / `arm64` | Build from source with Rust (`cd phone-cli/crates && cargo build --release -p phone-cli`) |
+
+See [Contributing](/contributing) for full Rust source build steps and binary paths on Linux `arm64` and Windows.
+
+## Check your environment and devices
+
+Run `phone doctor` to verify your local iOS 27+ and Android `adb` drivers, then run `phone devices` to list every attached phone:
+
+```bash
+phone doctor
+phone devices
+```
+
+You can scope diagnostics to a single platform with `phone doctor ios`, `phone doctor android`, or `phone doctor cloud`. If no device appears, follow [iOS setup](/platforms/ios) or [Android setup](/platforms/android).
+
+## Run your first action loop
+
+Every command prints compact text by default to keep agent context small. Pass `--json` when a script needs structured JSON output.
+
+### 1. Open an app or URL
+
+Launch an app by bundle ID, Android package name, or URL:
+
+```bash
+# iOS Settings
+phone open com.apple.Preferences
+
+# Or Android Settings
+phone open com.android.settings
+
+# Or a web URL
+phone open https://example.com
+```
+
+### 2. Read the current screen with refs
+
+Capture the accessibility tree and filter to interactive elements with `-i`:
+
+```bash
+phone snapshot -i
+```
+
+Each `phone snapshot` stamps a monotonic `seq` number and element refs `e0`, `e1`, `e2`, and so on. Session state is saved automatically per device under `~/.phone-cli/sessions/` (override with `--session <name>` or `--id <name>`).
+
+### 3. Tap an element
+
+Read the ref and `seq` printed by your snapshot, then tap it. Refs such as `e4` below are illustrative examples from a snapshot:
+
+```bash
+phone tap e4 --seq 1
+```
+
+You can also tap by 0-based live selector or exact pixel coordinates:
+
+```bash
+phone tap --text "Wi-Fi"
+phone tap --desc "Search" --index 0
+phone tap 200 420
+```
+
+### 4. Take a fresh snapshot and type text
+
+Always run `phone snapshot -i` again after an action that changes the screen, then type into the focused field or a target ref:
+
+```bash
+phone snapshot -i
+phone type "hello world" --ref e2 --seq 2 --clear --submit
+```
+
+To type directly into whichever text field is already focused, omit `--ref`:
+
+```bash
+phone type "hello world" --submit
+```
+
+### 5. Capture a screenshot
+
+Save a PNG screenshot to a file, or print base64-encoded PNG data for scripts and vision pipelines:
+
+```bash
+phone screenshot ./screen.png
+phone screenshot --base64
+```
+
+## Handling stale refs
+
+If the screen updates or a prior action invalidates the snapshot, passing `--seq <n>` rejects the outdated ref with `StaleRefError` (JSON error code `stale_ref`) and returns a fresh screen. Read the updated `seq` and `e0..eN` refs, then retry only the failed step. Never replay earlier steps that already succeeded.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Command reference" icon="terminal" href="/commands/reference">
+    Read the complete list of commands, flags, selectors, and press keys.
+  </Card>
+  <Card title="MCP and agent skills" icon="robot" href="/agents/mcp-and-skills">
+    Connect phone-cli to Claude Code, Codex, Cursor, OpenClaw, Hermes, or Pi.
+  </Card>
+</CardGroup>

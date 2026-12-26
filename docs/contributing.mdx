@@ -1,0 +1,46 @@
+---
+title: "Contributing"
+description: "Build phone-cli from Rust source, report reproducible issues, and contribute improvements or app skills."
+---
+
+`phone-cli` is MIT-licensed open-source software hosted at [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli). Contributions to the Rust CLI, platform drivers, documentation, and app skills are welcome.
+
+## Build from source
+
+Building from source requires a recent Rust toolchain (`rustup` and `cargo`). Source builds are also the current path for Linux `arm64` and Windows. The Cargo workspace lives in the `crates/` directory of the repository, and the public repository currently tracks published `v0.1.0`.
+
+```bash
+git clone https://github.com/lusor-ai/phone-cli.git
+cd phone-cli/crates && cargo build --release -p phone-cli
+```
+
+From the repository root, the compiled binary is located at `crates/target/release/phone` on macOS and Linux, or `crates\target\release\phone.exe` on Windows. Run it directly or place it on your `PATH`:
+
+```bash
+./crates/target/release/phone --version
+./crates/target/release/phone doctor
+```
+
+## Report an issue
+
+Open a bug report or feature request at [github.com/lusor-ai/phone-cli/issues](https://github.com/lusor-ai/phone-cli/issues).
+
+Include these details so maintainers can reproduce the issue quickly:
+
+1. Output of `phone --version` and `phone doctor --json` with any personal device names or secrets removed.
+2. Host operating system and CPU architecture (`macOS arm64`, `Linux x64`, `Windows x64`, or similar).
+3. Target phone platform, OS version, and connection path (USB, Wi-Fi, Tailscale, `--wda-url`, emulator, or `--cloud`).
+4. Exact command invocation and sanitized error output.
+
+Never paste API keys, pairing records, passwords, or private account data into GitHub issues.
+
+## Contribute code, docs, app skills, or app maps
+
+[github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) is the single pull request home for `phone-cli`, documentation, app skills, and app maps.
+
+- **CLI, drivers, and documentation.** Fork [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli), keep changes focused, verify from `crates/` with `cargo check -p phone-cli` and `cargo test -p phone-cli`, and open a pull request describing what changed and how you verified it on a real device or emulator.
+- **App skills and app maps.** Open a pull request directly on [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) with your reusable mobile app instructions or sanitized app map files and note the device and OS version you tested against.
+
+## License
+
+`phone-cli` is distributed under the [MIT License](https://github.com/lusor-ai/phone-cli/blob/main/LICENSE). Third-party attributions are recorded in [NOTICE](https://github.com/lusor-ai/phone-cli/blob/main/NOTICE).

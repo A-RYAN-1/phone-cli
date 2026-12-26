@@ -7,10 +7,13 @@
 //! (`WebDriverAgent` over tunnel, `iproxy`, or iOS Simulator).
 
 use std::cell::{RefCell, RefMut};
+use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use lusor_drivers::interact::{InteractElement, Point, RawScreen};
@@ -26,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::backend::is_url_target;
+use crate::browser_bridge::{BridgeShutdown, WebInspectorTransport};
 use crate::output::decode_base64;
 
 const DEFAULT_WDA_URL: &str = "http://127.0.0.1:8100";
@@ -92,11 +96,14 @@ pub struct IosDoctorStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IosCdpRequest {
-    /// Subcommand (`tabs`, `ws`, `eval`, or `url`).
+    /// Subcommand (`tabs`, `ws`, `eval`, `url`, or `call`).
     pub action: String,
-    /// Optional expression (for `eval`) or target URL (for `url`).
+    /// Optional expression (`eval`), target URL (`url`), or JSON-RPC method (`call`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arg: Option<String>,
+    /// Optional JSON object parameters for `call`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
     /// Optional tab identifier or 0-based index.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<String>,
@@ -419,7 +426,7 @@ pub fn select_web_target<'a>(
                 return Ok(found);
             }
         }
-        return Err(format!("tab \"{sel}\" not found; run `phone cdp tabs`"));
+        return Err(format!("tab \"{sel}\" not found; run `phone browser tabs`"));
     }
 
     if let Some(safari) = select_safari_target(targets) {
@@ -549,6 +556,385 @@ impl InProcessIosNativeDriver {
         self.rt
             .block_on(session.long_press(f64::from(point.x), f64::from(point.y), duration_ms))
             .map_err(|e| e.to_string())
+    }
+
+    /// Opens or reuses the live `WebInspector` RSD client and wraps it as a
+    /// [`LiveWebInspectorTransport`] for [`crate::browser_bridge::BrowserBridgeServer`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error description if connecting to the iPhone or `WebInspector` fails.
+    pub fn open_webinspector_transport(
+        &mut self,
+        device: Option<&str>,
+    ) -> Result<Arc<LiveWebInspectorTransport>, String> {
+        let active = ensure_active_session(&self.rt, &mut self.session, device)?;
+        let udid = active.session.phone.udid.clone();
+        let client = self
+            .rt
+            .block_on(ensure_webinspector_client(active))?
+            .clone();
+        Ok(Arc::new(LiveWebInspectorTransport::new(
+            self.rt.handle().clone(),
+            client,
+            udid,
+        )))
+    }
+}
+
+struct AttachedWebTarget {
+    app_id: String,
+    page_id: u64,
+    uses_target_routing: bool,
+    sender_key: String,
+    rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    webkit_target_id: Option<String>,
+    next_inner_id: u64,
+    next_outer_id: u64,
+}
+
+/// Live [`WebInspectorTransport`] backed by a connected iOS 27+ [`WebInspectorClient`].
+pub struct LiveWebInspectorTransport {
+    rt: tokio::runtime::Handle,
+    client: WebInspectorClient,
+    udid: String,
+    sessions: Mutex<HashMap<String, Arc<Mutex<Option<AttachedWebTarget>>>>>,
+}
+
+impl LiveWebInspectorTransport {
+    /// Wraps a live [`WebInspectorClient`] and Tokio runtime handle.
+    #[must_use]
+    pub fn new(rt: tokio::runtime::Handle, client: WebInspectorClient, udid: String) -> Self {
+        Self {
+            rt,
+            client,
+            udid,
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn slot_for_target(&self, target_id: &str) -> Arc<Mutex<Option<AttachedWebTarget>>> {
+        let mut map = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(
+            map.entry(target_id.to_string())
+                .or_insert_with(|| Arc::new(Mutex::new(None))),
+        )
+    }
+}
+
+impl Drop for LiveWebInspectorTransport {
+    fn drop(&mut self) {
+        if self.client.is_closed() {
+            return;
+        }
+        let slots: Vec<Arc<Mutex<Option<AttachedWebTarget>>>> = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+            .map(|(_, slot)| slot)
+            .collect();
+        for slot in slots {
+            if let Some(attached) = slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                let _ = self.rt.block_on(self.client.detach_target(
+                    &attached.app_id,
+                    attached.page_id,
+                    &attached.sender_key,
+                ));
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WebInspectorSendError {
+    PreSend(String),
+    PostSend(String),
+}
+
+impl WebInspectorSendError {
+    fn into_message(self) -> String {
+        match self {
+            Self::PreSend(msg) | Self::PostSend(msg) => msg,
+        }
+    }
+
+    const fn is_retryable_on_fresh_attach(&self) -> bool {
+        matches!(self, Self::PreSend(_))
+    }
+}
+
+pub(crate) fn run_with_reusable_attachment<A, FDrain, FAttach, FDetach, FSend>(
+    slot: &mut Option<A>,
+    mut is_healthy: FDrain,
+    mut attach: FAttach,
+    mut detach: FDetach,
+    mut send: FSend,
+) -> Result<Value, String>
+where
+    FDrain: FnMut(&mut A) -> bool,
+    FAttach: FnMut() -> Result<A, String>,
+    FDetach: FnMut(A),
+    FSend: FnMut(&mut A) -> Result<Value, WebInspectorSendError>,
+{
+    if let Some(attached) = slot.as_mut() {
+        if is_healthy(attached) {
+            match send(attached) {
+                Ok(reply) => return Ok(reply),
+                Err(err) => {
+                    if let Some(stale) = slot.take() {
+                        detach(stale);
+                    }
+                    if !err.is_retryable_on_fresh_attach() {
+                        return Err(err.into_message());
+                    }
+                }
+            }
+        } else if let Some(stale) = slot.take() {
+            detach(stale);
+        }
+    }
+
+    let mut fresh = attach()?;
+    match send(&mut fresh) {
+        Ok(reply) => {
+            *slot = Some(fresh);
+            Ok(reply)
+        }
+        Err(err) => {
+            detach(fresh);
+            Err(err.into_message())
+        }
+    }
+}
+
+impl WebInspectorTransport for LiveWebInspectorTransport {
+    fn device_id(&self) -> &str {
+        &self.udid
+    }
+
+    fn list_targets(&self) -> Result<Vec<WebTarget>, String> {
+        self.rt
+            .block_on(self.client.list_targets())
+            .map_err(|e| e.to_string())
+    }
+
+    fn send_command(
+        &self,
+        target: &WebTarget,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
+        let slot = self.slot_for_target(&target.target_id());
+        let mut guard = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        run_with_reusable_attachment(
+            &mut guard,
+            drain_attached_events,
+            || {
+                self.rt
+                    .block_on(attach_webinspector_target(&self.client, target))
+            },
+            |stale| {
+                let _ = self.rt.block_on(self.client.detach_target(
+                    &stale.app_id,
+                    stale.page_id,
+                    &stale.sender_key,
+                ));
+            },
+            |attached| {
+                self.rt.block_on(send_on_attached(
+                    &self.client,
+                    attached,
+                    method,
+                    params.clone(),
+                ))
+            },
+        )
+    }
+}
+
+fn drain_attached_events(attached: &mut AttachedWebTarget) -> bool {
+    loop {
+        match attached.rx.try_recv() {
+            Ok(bytes) => {
+                if let Ok(frame) = parse_target_frame(&bytes) {
+                    match frame {
+                        TargetFrame::TargetCreated {
+                            target_id,
+                            target_type,
+                            is_provisional,
+                            ..
+                        } if (target_type == "page" || target_type.is_empty())
+                            && (!is_provisional || attached.webkit_target_id.is_none()) =>
+                        {
+                            attached.webkit_target_id = Some(target_id);
+                        }
+                        TargetFrame::ProvisionalCommitted { new_target_id, .. } => {
+                            attached.webkit_target_id = Some(new_target_id);
+                        }
+                        TargetFrame::TargetDestroyed { target_id } => {
+                            if attached.webkit_target_id.as_deref() == Some(target_id.as_str()) {
+                                attached.webkit_target_id = None;
+                            }
+                        }
+                        TargetFrame::TargetCreated { .. }
+                        | TargetFrame::DispatchedMessage { .. }
+                        | TargetFrame::Direct(_) => {}
+                    }
+                }
+            }
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                return !attached.uses_target_routing || attached.webkit_target_id.is_some();
+            }
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => return false,
+        }
+    }
+}
+
+async fn attach_webinspector_target(
+    client: &WebInspectorClient,
+    target: &WebTarget,
+) -> Result<AttachedWebTarget, String> {
+    let (sender_key, mut rx) = client
+        .attach_target(&target.app_id, target.page_id)
+        .await
+        .map_err(|e| format!("webinspector attach: {e}"))?;
+
+    let mut webkit_target_id: Option<String> = None;
+    if target.uses_target_routing() {
+        let wait_until = Instant::now() + WEBINSPECTOR_TARGET_WAIT;
+        while webkit_target_id.is_none() {
+            let Some(remaining) = wait_until.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            match tokio::time::timeout(remaining, rx.recv()).await {
+                Ok(Some(bytes)) => {
+                    if let Ok(TargetFrame::TargetCreated {
+                        target_id,
+                        target_type,
+                        is_provisional,
+                        ..
+                    }) = parse_target_frame(&bytes)
+                    {
+                        if (target_type == "page" || target_type.is_empty())
+                            && (!is_provisional || webkit_target_id.is_none())
+                        {
+                            webkit_target_id = Some(target_id);
+                        }
+                    }
+                }
+                Ok(None) => {
+                    let _ = client
+                        .detach_target(&target.app_id, target.page_id, &sender_key)
+                        .await;
+                    return Err("webinspector target stream closed before ready".to_string());
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    Ok(AttachedWebTarget {
+        app_id: target.app_id.clone(),
+        page_id: target.page_id,
+        uses_target_routing: target.uses_target_routing(),
+        sender_key,
+        rx,
+        webkit_target_id,
+        next_inner_id: 1,
+        next_outer_id: 1001,
+    })
+}
+
+async fn send_on_attached(
+    client: &WebInspectorClient,
+    attached: &mut AttachedWebTarget,
+    method: &str,
+    params: Value,
+) -> Result<Value, WebInspectorSendError> {
+    let inner_id = attached.next_inner_id;
+    attached.next_inner_id = attached.next_inner_id.saturating_add(1);
+    let outer_id = attached.next_outer_id;
+    attached.next_outer_id = attached.next_outer_id.saturating_add(1);
+
+    let inner = json!({ "id": inner_id, "method": method, "params": params }).to_string();
+    let (wire, sent_outer_id) = match attached.webkit_target_id.as_deref() {
+        Some(tid) => (wrap_target_message(outer_id, tid, &inner), Some(outer_id)),
+        None => (inner.into_bytes(), None),
+    };
+
+    client
+        .send_json(
+            &attached.app_id,
+            attached.page_id,
+            &attached.sender_key,
+            &wire,
+        )
+        .await
+        .map_err(|e| WebInspectorSendError::PreSend(format!("{method} send failed: {e}")))?;
+
+    let deadline = Instant::now() + WEBINSPECTOR_CMD_TIMEOUT;
+    loop {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Err(WebInspectorSendError::PostSend(format!(
+                "{method} timed out"
+            )));
+        };
+        let bytes = tokio::time::timeout(remaining, attached.rx.recv())
+            .await
+            .map_err(|_| WebInspectorSendError::PostSend(format!("{method} timed out")))?
+            .ok_or_else(|| {
+                WebInspectorSendError::PostSend(format!("{method}: webinspector target closed"))
+            })?;
+
+        match parse_target_frame(&bytes)
+            .map_err(|e| WebInspectorSendError::PostSend(e.to_string()))?
+        {
+            TargetFrame::TargetCreated {
+                target_id,
+                target_type,
+                ..
+            } if target_type == "page" && attached.webkit_target_id.is_none() => {
+                attached.webkit_target_id = Some(target_id);
+            }
+            TargetFrame::ProvisionalCommitted { new_target_id, .. } => {
+                attached.webkit_target_id = Some(new_target_id);
+            }
+            TargetFrame::TargetDestroyed { target_id } => {
+                if attached.webkit_target_id.as_deref() == Some(target_id.as_str()) {
+                    attached.webkit_target_id = None;
+                }
+            }
+            TargetFrame::DispatchedMessage { message, .. } => {
+                if message.get("id").and_then(Value::as_u64) == Some(inner_id) {
+                    return Ok(message);
+                }
+            }
+            TargetFrame::Direct(message) => {
+                let msg_id = message.get("id").and_then(Value::as_u64);
+                if sent_outer_id.is_some() && msg_id == sent_outer_id {
+                    if let Some(err) = message.get("error") {
+                        return Err(WebInspectorSendError::PostSend(format!(
+                            "{method} target envelope error: {err}"
+                        )));
+                    }
+                    continue;
+                }
+                if msg_id == Some(inner_id) {
+                    return Ok(message);
+                }
+            }
+            TargetFrame::TargetCreated { .. } => {}
+        }
     }
 }
 
@@ -820,7 +1206,7 @@ async fn run_native_webinspector_cdp(
 ) -> Result<Value, String> {
     if request.action == "ws" {
         return Err(
-            "iOS WebInspector runs directly over the CoreDevice RSD tunnel without a WebSocket port; use `phone cdp tabs`, `phone cdp eval`, or `phone cdp url`"
+            "use `phone browser ws` to launch the loopback iOS WebInspector WebSocket bridge"
                 .to_string(),
         );
     }
@@ -857,60 +1243,116 @@ async fn execute_webinspector_request(
             Ok(json!({
                 "mode": "local",
                 "platform": "ios",
+                "protocol": "webkit",
                 "device": udid,
                 "tabs": tabs,
             }))
         }
-        "eval" => {
-            let expr = request
-                .arg
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| "cdp eval requires a JavaScript expression".to_string())?;
-            let target = select_web_target(&targets, request.tab.as_deref())?;
-            let raw = send_webinspector_command(
-                client,
-                target,
-                "Runtime.evaluate",
-                json!({
-                    "expression": expr,
-                    "returnByValue": true,
-                    "awaitPromise": true,
-                }),
-            )
-            .await?;
-            let value = extract_webinspector_eval_value(&raw)?;
-            Ok(json!({
-                "action": "eval",
-                "tabId": target.target_id(),
-                "value": value,
-                "raw": raw,
-            }))
-        }
-        "url" => {
-            let target = select_web_target(&targets, request.tab.as_deref())?;
-            if let Some(new_url) = request.arg.as_deref() {
-                if new_url.contains('\0') || new_url.chars().any(char::is_control) {
-                    return Err("URL contains invalid control characters".to_string());
-                }
-                let res = navigate_webinspector_url(client, target, new_url).await?;
-                Ok(json!({
-                    "action": "url",
-                    "tabId": target.target_id(),
-                    "url": new_url,
-                    "result": res,
-                }))
-            } else {
-                Ok(json!({
-                    "action": "url",
-                    "tabId": target.target_id(),
-                    "title": target.title,
-                    "url": target.url,
-                }))
-            }
-        }
-        other => Err(format!("unsupported iOS cdp action \"{other}\"")),
+        "eval" => execute_webinspector_eval(client, udid, &targets, request).await,
+        "url" => execute_webinspector_url(client, udid, &targets, request).await,
+        "call" => execute_webinspector_call(client, udid, &targets, request).await,
+        other => Err(format!("unsupported iOS browser action \"{other}\"")),
     }
+}
+
+async fn execute_webinspector_eval(
+    client: &WebInspectorClient,
+    udid: &str,
+    targets: &[WebTarget],
+    request: &IosCdpRequest,
+) -> Result<Value, String> {
+    let expr = request
+        .arg
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "browser eval requires a JavaScript expression".to_string())?;
+    let target = select_web_target(targets, request.tab.as_deref())?;
+    let raw = send_webinspector_command(
+        client,
+        target,
+        "Runtime.evaluate",
+        json!({ "expression": expr, "returnByValue": true, "awaitPromise": true }),
+    )
+    .await?;
+    let value = extract_webinspector_eval_value(&raw)?;
+    Ok(json!({
+        "mode": "local",
+        "platform": "ios",
+        "protocol": "webkit",
+        "device": udid,
+        "action": "eval",
+        "tabId": target.target_id(),
+        "value": value,
+        "raw": raw,
+    }))
+}
+
+async fn execute_webinspector_url(
+    client: &WebInspectorClient,
+    udid: &str,
+    targets: &[WebTarget],
+    request: &IosCdpRequest,
+) -> Result<Value, String> {
+    let target = select_web_target(targets, request.tab.as_deref())?;
+    if let Some(new_url) = request.arg.as_deref() {
+        if new_url.contains('\0') || new_url.chars().any(char::is_control) {
+            return Err("URL contains invalid control characters".to_string());
+        }
+        let res = navigate_webinspector_url(client, target, new_url).await?;
+        Ok(json!({
+            "mode": "local",
+            "platform": "ios",
+            "protocol": "webkit",
+            "device": udid,
+            "action": "url",
+            "tabId": target.target_id(),
+            "url": new_url,
+            "result": res,
+        }))
+    } else {
+        Ok(json!({
+            "mode": "local",
+            "platform": "ios",
+            "protocol": "webkit",
+            "device": udid,
+            "action": "url",
+            "tabId": target.target_id(),
+            "title": target.title,
+            "url": target.url,
+        }))
+    }
+}
+
+async fn execute_webinspector_call(
+    client: &WebInspectorClient,
+    udid: &str,
+    targets: &[WebTarget],
+    request: &IosCdpRequest,
+) -> Result<Value, String> {
+    let method = request
+        .arg
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "browser call requires a JSON-RPC method name".to_string())?;
+    let params = request.params.clone().unwrap_or_else(|| json!({}));
+    if !params.is_object() {
+        return Err("browser call params must be a JSON object".to_string());
+    }
+    let target = select_web_target(targets, request.tab.as_deref())?;
+    let raw = send_webinspector_command(client, target, method, params).await?;
+    let result = raw.get("result").cloned().unwrap_or(Value::Null);
+    Ok(json!({
+        "mode": "local",
+        "platform": "ios",
+        "protocol": "webkit",
+        "device": udid,
+        "action": "call",
+        "tabId": target.target_id(),
+        "method": method,
+        "result": result,
+        "raw": raw,
+    }))
 }
 
 async fn send_webinspector_command(
@@ -919,125 +1361,23 @@ async fn send_webinspector_command(
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
-    let (sender_key, mut rx) = client
-        .attach_target(&target.app_id, target.page_id)
-        .await
-        .map_err(|e| format!("webinspector attach: {e}"))?;
-
-    let result =
-        send_webinspector_attached(client, target, &sender_key, &mut rx, method, params).await;
-
+    let mut attached = attach_webinspector_target(client, target).await?;
+    let outcome = send_on_attached(client, &mut attached, method, params).await;
     let _ = client
-        .detach_target(&target.app_id, target.page_id, &sender_key)
+        .detach_target(&attached.app_id, attached.page_id, &attached.sender_key)
         .await;
-    result
-}
-
-async fn send_webinspector_attached(
-    client: &WebInspectorClient,
-    target: &WebTarget,
-    sender_key: &str,
-    rx: &mut tokio::sync::mpsc::Receiver<Vec<u8>>,
-    method: &str,
-    params: Value,
-) -> Result<Value, String> {
-    let mut webkit_target_id: Option<String> = None;
-
-    if target.uses_target_routing() {
-        let wait_until = Instant::now() + WEBINSPECTOR_TARGET_WAIT;
-        while webkit_target_id.is_none() {
-            let Some(remaining) = wait_until.checked_duration_since(Instant::now()) else {
-                break;
-            };
-            match tokio::time::timeout(remaining, rx.recv()).await {
-                Ok(Some(bytes)) => {
-                    if let Ok(TargetFrame::TargetCreated {
-                        target_id,
-                        target_type,
-                        is_provisional,
-                        ..
-                    }) = parse_target_frame(&bytes)
-                    {
-                        if (target_type == "page" || target_type.is_empty())
-                            && (!is_provisional || webkit_target_id.is_none())
-                        {
-                            webkit_target_id = Some(target_id);
-                        }
-                    }
-                }
-                Ok(None) => {
-                    return Err("webinspector target stream closed before ready".to_string())
-                }
-                Err(_) => break,
-            }
-        }
+    let message = outcome.map_err(WebInspectorSendError::into_message)?;
+    if let Some(err) = message.get("error") {
+        return Err(format!("{method} error: {err}"));
     }
-
-    let inner_id = 1u64;
-    let outer_id = 1001u64;
-    let inner = json!({ "id": inner_id, "method": method, "params": params }).to_string();
-    let (wire, sent_outer_id) = match webkit_target_id.as_deref() {
-        Some(tid) => (wrap_target_message(outer_id, tid, &inner), Some(outer_id)),
-        None => (inner.into_bytes(), None),
-    };
-
-    client
-        .send_json(&target.app_id, target.page_id, sender_key, &wire)
-        .await
-        .map_err(|e| format!("{method} send failed: {e}"))?;
-
-    let deadline = Instant::now() + WEBINSPECTOR_CMD_TIMEOUT;
-    loop {
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return Err(format!("{method} timed out"));
-        };
-        let bytes = tokio::time::timeout(remaining, rx.recv())
-            .await
-            .map_err(|_| format!("{method} timed out"))?
-            .ok_or_else(|| format!("{method}: webinspector target closed"))?;
-
-        match parse_target_frame(&bytes).map_err(|e| e.to_string())? {
-            TargetFrame::TargetCreated {
-                target_id,
-                target_type,
-                ..
-            } if target_type == "page" && webkit_target_id.is_none() => {
-                webkit_target_id = Some(target_id);
-            }
-            TargetFrame::ProvisionalCommitted { new_target_id, .. } => {
-                webkit_target_id = Some(new_target_id);
-            }
-            TargetFrame::DispatchedMessage { message, .. } => {
-                if message.get("id").and_then(Value::as_u64) == Some(inner_id) {
-                    if let Some(err) = message.get("error") {
-                        return Err(format!("{method} error: {err}"));
-                    }
-                    return Ok(message);
-                }
-            }
-            TargetFrame::Direct(message) => {
-                let msg_id = message.get("id").and_then(Value::as_u64);
-                if sent_outer_id.is_some() && msg_id == sent_outer_id {
-                    if let Some(err) = message.get("error") {
-                        return Err(format!("{method} target envelope error: {err}"));
-                    }
-                    continue;
-                }
-                if msg_id == Some(inner_id) {
-                    if let Some(err) = message.get("error") {
-                        return Err(format!("{method} error: {err}"));
-                    }
-                    return Ok(message);
-                }
-            }
-            TargetFrame::TargetDestroyed { .. } | TargetFrame::TargetCreated { .. } => {}
-        }
-    }
+    Ok(message)
 }
 
 thread_local! {
     static SCOPED_IOS_DRIVER: RefCell<Option<Rc<RefCell<InProcessIosNativeDriver>>>> =
         const { RefCell::new(None) };
+    static SCOPED_BRIDGES: RefCell<Vec<(BridgeShutdown, JoinHandle<()>)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 /// RAII guard that keeps one in-process [`InProcessIosNativeDriver`] alive across
@@ -1071,11 +1411,24 @@ impl IosNativeSessionScope {
             Err(_) => Self { active: false },
         }
     }
+
+    /// Registers a background loopback bridge to be stopped and joined before the scoped driver drops.
+    pub(crate) fn register_bridge(shutdown: BridgeShutdown, handle: JoinHandle<()>) {
+        SCOPED_BRIDGES.with(|slot| {
+            slot.borrow_mut().push((shutdown, handle));
+        });
+    }
 }
 
 impl Drop for IosNativeSessionScope {
     fn drop(&mut self) {
         if self.active {
+            let bridges: Vec<(BridgeShutdown, JoinHandle<()>)> =
+                SCOPED_BRIDGES.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
+            for (shutdown, handle) in bridges {
+                shutdown.stop();
+                let _ = handle.join();
+            }
             let driver = SCOPED_IOS_DRIVER.with(|slot| slot.borrow_mut().take());
             drop(driver);
         }
@@ -1112,6 +1465,33 @@ impl NativeIosDriver {
             return Ok(Self::SharedInProcess(shared));
         }
         InProcessIosNativeDriver::new().map(|driver| Self::InProcess(Box::new(driver)))
+    }
+
+    /// Returns `true` when this driver is backed by an active [`IosNativeSessionScope`].
+    #[must_use]
+    pub const fn is_scoped_shared(&self) -> bool {
+        matches!(self, Self::SharedInProcess(_))
+    }
+
+    /// Opens a live [`LiveWebInspectorTransport`] when backed by the in-process driver.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the driver is external or connecting `WebInspector` fails.
+    pub fn open_webinspector_transport(
+        &mut self,
+        device: Option<&str>,
+    ) -> Result<Arc<LiveWebInspectorTransport>, String> {
+        match self {
+            Self::InProcess(d) => d.open_webinspector_transport(device),
+            Self::SharedInProcess(shared) => {
+                borrow_shared_driver(shared)?.open_webinspector_transport(device)
+            }
+            Self::External(_) => Err(
+                "external iOS driver does not support the built-in loopback WebInspector bridge"
+                    .to_string(),
+            ),
+        }
     }
 }
 
@@ -1488,9 +1868,14 @@ impl IosNativeBackend for ExternalIosDriver {
     }
 
     fn cdp(&mut self, device: Option<&str>, request: &IosCdpRequest) -> Result<Value, String> {
-        let mut args: Vec<String> = vec!["cdp".to_string(), request.action.clone()];
+        let mut args: Vec<String> = vec!["browser".to_string(), request.action.clone()];
         if let Some(arg) = &request.arg {
             args.push(arg.clone());
+        }
+        if let Some(params) = &request.params {
+            if let Ok(encoded) = serde_json::to_string(params) {
+                args.push(encoded);
+            }
         }
         if let Some(tab) = &request.tab {
             args.push("--tab".to_string());

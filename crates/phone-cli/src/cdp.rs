@@ -1,10 +1,11 @@
-//! `phone cdp` command: Android Chrome/`WebView` `DevTools` over `adb forward` and built-in
-//! iOS 27+ `WebInspector` RSD inspection.
+//! `phone browser` (alias `phone cdp`) command: Android Chrome/`WebView` `DevTools` over
+//! `adb forward` and built-in iOS 27+ `WebInspector` RSD inspection + localhost WebSocket bridge.
 
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::Command;
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use lusor_drivers::adb::{AdbClient, AdbError};
@@ -14,9 +15,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
 
-use crate::cli::{CdpAction, GlobalOptions};
-use crate::ios_native::{IosCdpRequest, IosNativeBackend, NativeIosDriver};
-use crate::output::{encode_base64, CliError, CommandOutput};
+use crate::browser_bridge::{BrowserBridgeConfig, BrowserBridgeServer};
+use crate::cli::{BrowserProtocol, CdpAction, GlobalOptions, OutputFormat};
+use crate::ios_native::{IosCdpRequest, IosNativeBackend, IosNativeSessionScope, NativeIosDriver};
+use crate::output::{encode_base64, write_stdout_line, CliError, CommandOutput};
 
 const CDP_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const CDP_WS_TIMEOUT: Duration = Duration::from_secs(15);
@@ -91,17 +93,31 @@ fn run_ios_cdp_with_driver(
     global: &GlobalOptions,
     action: &CdpAction,
 ) -> Result<CommandOutput, CliError> {
+    if let CdpAction::Ws {
+        port,
+        tab,
+        cdp_compat,
+        ..
+    } = action
+    {
+        if !matches!(driver, NativeIosDriver::External(_)) {
+            return run_ios_browser_bridge(&mut driver, global, *port, tab.as_deref(), *cdp_compat);
+        }
+    }
+
     let req = match action {
         CdpAction::Tabs { port } => IosCdpRequest {
             action: "tabs".to_string(),
             arg: None,
+            params: None,
             tab: None,
             port: *port,
         },
-        CdpAction::Ws { port } => IosCdpRequest {
+        CdpAction::Ws { port, tab, .. } => IosCdpRequest {
             action: "ws".to_string(),
             arg: None,
-            tab: None,
+            params: None,
+            tab: tab.clone(),
             port: *port,
         },
         CdpAction::Eval {
@@ -111,6 +127,7 @@ fn run_ios_cdp_with_driver(
         } => IosCdpRequest {
             action: "eval".to_string(),
             arg: Some(expression.clone()),
+            params: None,
             tab: tab.clone(),
             port: *port,
         },
@@ -121,6 +138,19 @@ fn run_ios_cdp_with_driver(
         } => IosCdpRequest {
             action: "url".to_string(),
             arg: target_url.clone(),
+            params: None,
+            tab: tab.clone(),
+            port: *port,
+        },
+        CdpAction::Call {
+            method,
+            params,
+            port,
+            tab,
+        } => IosCdpRequest {
+            action: "call".to_string(),
+            arg: Some(method.clone()),
+            params: Some(params.clone()),
             tab: tab.clone(),
             port: *port,
         },
@@ -130,6 +160,43 @@ fn run_ios_cdp_with_driver(
         .map_err(|e| CliError::runtime("cdp_error", e))?;
     let text = format_ios_cdp_text(action, &val);
     Ok(CommandOutput::ok(text, val))
+}
+
+fn run_ios_browser_bridge(
+    driver: &mut NativeIosDriver,
+    global: &GlobalOptions,
+    port: Option<u16>,
+    tab: Option<&str>,
+    cdp_compat: bool,
+) -> Result<CommandOutput, CliError> {
+    let transport = driver
+        .open_webinspector_transport(global.device.as_deref())
+        .map_err(|e| CliError::runtime("cdp_error", e))?;
+    let config = BrowserBridgeConfig {
+        port,
+        default_tab: tab.map(ToString::to_string),
+        cdp_compat,
+    };
+    let server = BrowserBridgeServer::bind(transport, config)?;
+    let info = server.info().clone();
+    let payload = info.to_json_value();
+
+    if driver.is_scoped_shared() {
+        let shutdown = server.shutdown_handle();
+        let handle = thread::spawn(move || server.serve());
+        IosNativeSessionScope::register_bridge(shutdown, handle);
+        return Ok(CommandOutput::ok(info.ws_url, payload));
+    }
+
+    let ready_line = if global.output_format() == OutputFormat::Json {
+        serde_json::to_string(&payload).unwrap_or_else(|_| payload.to_string())
+    } else {
+        info.ws_url.clone()
+    };
+    let _ = write_stdout_line(&ready_line);
+
+    server.serve();
+    Ok(CommandOutput::ok(info.ws_url, payload).mark_emitted())
 }
 
 fn format_ios_cdp_text(action: &CdpAction, val: &Value) -> String {
@@ -170,6 +237,16 @@ fn format_ios_cdp_text(action: &CdpAction, val: &Value) -> String {
                 return u.to_string();
             }
         }
+        CdpAction::Call { .. } => {
+            if let Some(res) = val.get("result") {
+                return match res {
+                    Value::String(s) => s.clone(),
+                    other => {
+                        serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string())
+                    }
+                };
+            }
+        }
         CdpAction::Ws { .. } => {}
     }
     serde_json::to_string_pretty(val).unwrap_or_else(|_| val.to_string())
@@ -177,11 +254,23 @@ fn format_ios_cdp_text(action: &CdpAction, val: &Value) -> String {
 
 #[allow(clippy::too_many_lines)]
 fn run_android_cdp(serial: &str, action: &CdpAction) -> Result<CommandOutput, CliError> {
+    if let CdpAction::Ws {
+        protocol: Some(BrowserProtocol::Webkit),
+        ..
+    } = action
+    {
+        return Err(CliError::bad_request(
+            "unsupported_protocol",
+            "Android Chrome/WebView speaks native CDP; omit --protocol webkit or pass --protocol cdp",
+        ));
+    }
+
     let requested_port = match action {
         CdpAction::Tabs { port }
-        | CdpAction::Ws { port }
+        | CdpAction::Ws { port, .. }
         | CdpAction::Eval { port, .. }
-        | CdpAction::Url { port, .. } => *port,
+        | CdpAction::Url { port, .. }
+        | CdpAction::Call { port, .. } => *port,
     };
 
     let client = AdbClient::new(serial.to_string());
@@ -189,18 +278,30 @@ fn run_android_cdp(serial: &str, action: &CdpAction) -> Result<CommandOutput, Cl
     let cleanup_port = requested_port.is_none();
 
     let result = match action {
-        CdpAction::Ws { .. } => {
-            let ws_url = probe_devtools_ws_url(port)?;
+        CdpAction::Ws { tab, .. } => {
+            let browser_ws_url = probe_devtools_ws_url(port)?;
+            let ws_url = if let Some(sel) = tab.as_deref() {
+                let tabs = fetch_devtools_tabs(port)?;
+                let selected = select_tab(&tabs, Some(sel))?;
+                selected.web_socket_debugger_url.clone().ok_or_else(|| {
+                    CliError::runtime("cdp_error", "selected tab has no WebSocket debugger URL")
+                })?
+            } else {
+                browser_ws_url.clone()
+            };
             Ok(CommandOutput::ok(
                 ws_url.clone(),
                 json!({
                     "mode": "local",
                     "platform": "android",
+                    "protocol": "cdp",
+                    "cdpCompat": false,
                     "device": serial,
                     "socket": socket_name,
                     "port": port,
                     "endpointUrl": format!("http://127.0.0.1:{port}"),
                     "wsUrl": ws_url,
+                    "browserWsUrl": browser_ws_url,
                 }),
             ))
         }
@@ -222,6 +323,7 @@ fn run_android_cdp(serial: &str, action: &CdpAction) -> Result<CommandOutput, Cl
                 json!({
                     "mode": "local",
                     "platform": "android",
+                    "protocol": "cdp",
                     "device": serial,
                     "port": port,
                     "tabs": tabs,
@@ -241,6 +343,10 @@ fn run_android_cdp(serial: &str, action: &CdpAction) -> Result<CommandOutput, Cl
                 Ok(CommandOutput::ok(
                     format!("ok: navigated to {new_url}"),
                     json!({
+                        "mode": "local",
+                        "platform": "android",
+                        "protocol": "cdp",
+                        "device": serial,
                         "action": "url",
                         "tabId": selected.id,
                         "url": new_url,
@@ -251,6 +357,10 @@ fn run_android_cdp(serial: &str, action: &CdpAction) -> Result<CommandOutput, Cl
                 Ok(CommandOutput::ok(
                     selected.url.clone(),
                     json!({
+                        "mode": "local",
+                        "platform": "android",
+                        "protocol": "cdp",
+                        "device": serial,
                         "action": "url",
                         "tabId": selected.id,
                         "title": selected.title,
@@ -294,10 +404,44 @@ fn run_android_cdp(serial: &str, action: &CdpAction) -> Result<CommandOutput, Cl
             Ok(CommandOutput::ok(
                 text,
                 json!({
+                    "mode": "local",
+                    "platform": "android",
+                    "protocol": "cdp",
+                    "device": serial,
                     "action": "eval",
                     "tabId": selected.id,
                     "value": value,
                     "raw": res,
+                }),
+            ))
+        }
+        CdpAction::Call {
+            method,
+            params,
+            tab,
+            ..
+        } => {
+            let tabs = fetch_devtools_tabs(port)?;
+            let selected = select_tab(&tabs, tab.as_deref())?;
+            let ws_url = selected.web_socket_debugger_url.as_deref().ok_or_else(|| {
+                CliError::runtime("cdp_error", "selected tab has no WebSocket debugger URL")
+            })?;
+            let res = cdp_ws_call(ws_url, method, params)?;
+            let text = match &res {
+                Value::String(s) => s.clone(),
+                other => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
+            };
+            Ok(CommandOutput::ok(
+                text,
+                json!({
+                    "mode": "local",
+                    "platform": "android",
+                    "protocol": "cdp",
+                    "device": serial,
+                    "action": "call",
+                    "tabId": selected.id,
+                    "method": method,
+                    "result": res,
                 }),
             ))
         }
@@ -480,7 +624,7 @@ fn select_tab<'a>(tabs: &'a [CdpTab], selector: Option<&str>) -> Result<&'a CdpT
         }
         return Err(CliError::bad_request(
             "tab_not_found",
-            format!("tab \"{sel}\" not found; run `phone cdp tabs`"),
+            format!("tab \"{sel}\" not found; run `phone browser tabs`"),
         ));
     }
     Ok(tabs

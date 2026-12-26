@@ -20,9 +20,10 @@ use crate::backend::{
     finalize_screenshot_output, format_devices_compact, is_url_target, scroll_points_for_direction,
     swipe_points_for_direction, UnifiedDevice,
 };
-use crate::cli::{CdpAction, Direction, GlobalOptions, SwipeSpec, TapSpec, TypeSpec};
+use crate::cli::{CdpAction, Direction, GlobalOptions, OutputFormat, SwipeSpec, TapSpec, TypeSpec};
 use crate::output::{
-    decode_base64, format_snapshot_compact, snapshot_to_json, CliError, CommandOutput,
+    decode_base64, format_snapshot_compact, format_snapshot_markdown, snapshot_to_json, CliError,
+    CommandOutput,
 };
 use crate::session::{
     default_session_key, default_sessions_dir, load_session_optional, save_session,
@@ -31,6 +32,9 @@ use crate::session::{
 
 /// Default Lusor Cloud API base URL.
 pub const DEFAULT_CLOUD_API_URL: &str = "https://api.lusor.ai";
+
+/// Default Lusor Cloud device WebSocket origin used for `--cloud browser ws`.
+pub const DEFAULT_CLOUD_DEVICE_URL: &str = "https://device.lusor.ai";
 
 /// Signup and API key URL shown when `--cloud` or `doctor cloud` has no key configured.
 pub const CLOUD_SIGNUP_URL: &str =
@@ -602,7 +606,7 @@ fn send_and_poll_interact(
     }
 }
 
-/// Runs `phone --cloud snapshot`.
+/// Runs `phone --cloud snapshot` honoring `--format`.
 ///
 /// # Errors
 ///
@@ -611,13 +615,46 @@ pub fn run_cloud_snapshot(
     global: &GlobalOptions,
     interactive: bool,
 ) -> Result<CommandOutput, CliError> {
+    run_cloud_snapshot_with_format(global, interactive, global.output_format(), false)
+}
+
+/// Runs `phone --cloud read` (Markdown by default unless overridden by `--format`/`--json`).
+///
+/// # Errors
+///
+/// Returns [`CliError`] on auth or Cloud API failure.
+pub fn run_cloud_read(
+    global: &GlobalOptions,
+    interactive: bool,
+) -> Result<CommandOutput, CliError> {
+    run_cloud_snapshot_with_format(global, interactive, global.read_output_format(), true)
+}
+
+fn run_cloud_snapshot_with_format(
+    global: &GlobalOptions,
+    interactive: bool,
+    format: OutputFormat,
+    include_markdown_field: bool,
+) -> Result<CommandOutput, CliError> {
     let (status, session) = dispatch_cloud_direct(global, json!({ "type": "state" }))?;
     if let Some(screen) = session.snapshot {
-        let text = format_snapshot_compact(&screen, interactive);
+        let text = match format {
+            OutputFormat::Markdown => format_snapshot_markdown(&screen, interactive),
+            OutputFormat::Compact | OutputFormat::Json => {
+                format_snapshot_compact(&screen, interactive)
+            }
+        };
         let mut payload = snapshot_to_json(&screen, interactive);
         if let Value::Object(map) = &mut payload {
             map.insert("mode".to_string(), json!("cloud"));
             map.insert("interactive".to_string(), json!(interactive));
+            map.insert("format".to_string(), json!(format.as_str()));
+            if include_markdown_field || format == OutputFormat::Markdown {
+                map.insert(
+                    "markdown".to_string(),
+                    json!(format_snapshot_markdown(&screen, interactive)),
+                );
+            }
             if let Some(id) = session.cloud_task_id {
                 map.insert("taskId".to_string(), json!(id));
             }
@@ -838,7 +875,23 @@ pub fn run_cloud_screenshot(
     finalize_screenshot_output(&png_bytes, path, base64_flag)
 }
 
-/// Runs `phone --cloud cdp` returning the Cloud WebSocket CDP endpoint.
+/// Builds the Lusor Cloud browser CDP WebSocket endpoint for `device_id`.
+///
+/// Defaults to `wss://device.lusor.ai` when `explicit_api_url` is unset (or matches
+/// [`DEFAULT_CLOUD_API_URL`]), while preserving any custom `LUSOR_API_URL` origin.
+#[must_use]
+pub fn build_cloud_browser_ws_url(explicit_api_url: Option<&str>, device_id: &str) -> String {
+    let origin = match explicit_api_url.map(|s| s.trim().trim_end_matches('/')) {
+        Some(raw) if !raw.is_empty() && raw != DEFAULT_CLOUD_API_URL => raw,
+        _ => DEFAULT_CLOUD_DEVICE_URL,
+    };
+    let ws_base = origin
+        .replacen("https://", "wss://", 1)
+        .replacen("http://", "ws://", 1);
+    format!("{ws_base}/v1/devices/{device_id}/browser/cdp")
+}
+
+/// Runs `phone --cloud browser` (alias `phone --cloud cdp`) returning the Cloud CDP WebSocket URL.
 ///
 /// # Errors
 ///
@@ -851,20 +904,24 @@ pub fn run_cloud_cdp(
     let device_id = global.device.as_deref().ok_or_else(|| {
         CliError::bad_request(
             "device_required",
-            "pass --device <cloud-device-id> for `phone --cloud cdp`",
+            "pass --device <cloud-device-id> for `phone --cloud browser`",
         )
     })?;
-    let ws_base = cfg
-        .api_url
-        .replacen("https://", "wss://", 1)
-        .replacen("http://", "ws://", 1);
-    let ws_url = format!("{ws_base}/v1/devices/{device_id}/browser/cdp");
+    let explicit_env = std::env::var("LUSOR_API_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let ws_url = build_cloud_browser_ws_url(
+        explicit_env.as_deref().map(|_| cfg.api_url.as_str()),
+        device_id,
+    );
 
     match action {
         CdpAction::Ws { .. } => Ok(CommandOutput::ok(
             format!("{ws_url}\nheader: Authorization: Bearer $LUSOR_API_KEY"),
             json!({
                 "mode": "cloud",
+                "protocol": "cdp",
                 "device": device_id,
                 "wsUrl": ws_url,
                 "authHeader": "Authorization: Bearer $LUSOR_API_KEY",
@@ -873,7 +930,7 @@ pub fn run_cloud_cdp(
         _ => Err(CliError::bad_request(
             "unsupported",
             format!(
-                "connect directly to {ws_url} with `Authorization: Bearer $LUSOR_API_KEY` (use `phone --cloud cdp ws` to print the endpoint)"
+                "connect directly to {ws_url} with `Authorization: Bearer $LUSOR_API_KEY` (use `phone --cloud browser ws` to print the endpoint)"
             ),
         )),
     }

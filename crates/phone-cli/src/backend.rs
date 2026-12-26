@@ -24,14 +24,17 @@ use lusor_ios_native::same_udid;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::cli::{Direction, GlobalOptions, SwipeSpec, TapSpec, TypeSpec};
+use crate::cli::{Direction, GlobalOptions, OutputFormat, SwipeSpec, TapSpec, TypeSpec};
 use crate::ios_native::{
     probe_wda_ready, resolve_ios_app_target, resolve_wda_url, IosDeviceInfo, IosNativeBackend,
     NativeIosDriver, WdaIosAdapter,
 };
+use crate::live::{execute_live_action_on_engine, LiveAction, LiveActionOutcome, LiveDevice};
 use crate::output::{
-    encode_base64, format_snapshot_compact, snapshot_to_json, CliError, CommandOutput,
+    encode_base64, format_snapshot_compact, format_snapshot_markdown, snapshot_to_json, CliError,
+    CommandOutput,
 };
+use crate::record::RecordDevice;
 use crate::session::{
     default_session_key, default_sessions_dir, load_session_optional, save_session,
     PersistedSession, SessionLockGuard,
@@ -200,8 +203,17 @@ pub fn resolve_app_target(target: &str, platform: Platform) -> String {
 }
 
 /// Android local backend wrapping `lusor_drivers::AdbClient`.
-struct LocalAdbBackend {
+pub(crate) struct LocalAdbBackend {
     client: AdbClient,
+}
+
+impl LocalAdbBackend {
+    fn screenshot(&self) -> Result<Vec<u8>, CliError> {
+        let serial = self.client.serial().ok_or_else(|| {
+            CliError::runtime("screenshot_error", "missing Android device serial")
+        })?;
+        adb_screencap(serial)
+    }
 }
 
 impl InteractBackend for LocalAdbBackend {
@@ -315,10 +327,19 @@ fn android_keycode_for_cli_key(name: &str) -> Result<u32, String> {
 }
 
 /// Adapter bridging any [`IosNativeBackend`] into `lusor_drivers::InteractBackend`.
-struct LocalIosBackend {
+pub(crate) struct LocalIosBackend {
     device: Option<String>,
+    driver_name: &'static str,
     inner: Box<dyn IosNativeBackend>,
     wda_client: Option<lusor_drivers::wda::WdaClient>,
+}
+
+impl LocalIosBackend {
+    fn screenshot(&mut self) -> Result<Vec<u8>, CliError> {
+        self.inner
+            .screenshot(self.device.as_deref())
+            .map_err(|e| CliError::runtime("screenshot_error", e))
+    }
 }
 
 impl InteractBackend for LocalIosBackend {
@@ -736,7 +757,7 @@ fn resolve_auto_target(explicit: Option<&str>) -> Result<ResolvedLocalTarget, Cl
     }
 }
 
-fn with_local_engine<F>(global: &GlobalOptions, f: F) -> Result<CommandOutput, CliError>
+pub(crate) fn with_local_engine<F>(global: &GlobalOptions, f: F) -> Result<CommandOutput, CliError>
 where
     F: FnOnce(
         &mut InteractEngine<BoxedLocalBackend>,
@@ -777,6 +798,7 @@ where
         ResolvedLocalTarget::IosNative { device_id, driver } => {
             BoxedLocalBackend::Ios(LocalIosBackend {
                 device: Some(device_id),
+                driver_name: "native",
                 inner: Box::new(driver),
                 wda_client: None,
             })
@@ -785,6 +807,7 @@ where
             let wda_client = lusor_drivers::wda::WdaClient::new(adapter.url()).ok();
             BoxedLocalBackend::Ios(LocalIosBackend {
                 device: Some(device_id),
+                driver_name: "wda",
                 inner: Box::new(adapter),
                 wda_client,
             })
@@ -803,9 +826,131 @@ where
     result
 }
 
-enum BoxedLocalBackend {
+pub(crate) enum BoxedLocalBackend {
     Android(LocalAdbBackend),
     Ios(LocalIosBackend),
+}
+
+impl BoxedLocalBackend {
+    pub(crate) const fn driver_name(&self) -> &'static str {
+        match self {
+            Self::Android(_) => "adb",
+            Self::Ios(ios) => ios.driver_name,
+        }
+    }
+
+    pub(crate) fn screenshot(&mut self) -> Result<Vec<u8>, CliError> {
+        match self {
+            Self::Android(b) => b.screenshot(),
+            Self::Ios(b) => b.screenshot(),
+        }
+    }
+}
+
+/// Long-lived local device owner backing `phone live` on a dedicated actor thread.
+pub(crate) struct LocalLiveDevice {
+    device_id: String,
+    driver_name: &'static str,
+    engine: InteractEngine<BoxedLocalBackend>,
+    last_screen_size: Option<ScreenSize>,
+}
+
+pub(crate) fn open_local_live_device(global: &GlobalOptions) -> Result<LocalLiveDevice, CliError> {
+    let target = resolve_local_target(global)?;
+    let device_id = target.device_id().to_string();
+    let mut initial_size: Option<ScreenSize> = None;
+
+    let backend = match target {
+        ResolvedLocalTarget::Android { serial } => {
+            let client = AdbClient::new(serial);
+            initial_size = client.wm_size().ok();
+            BoxedLocalBackend::Android(LocalAdbBackend { client })
+        }
+        ResolvedLocalTarget::IosNative { device_id, driver } => {
+            BoxedLocalBackend::Ios(LocalIosBackend {
+                device: Some(device_id),
+                driver_name: "native",
+                inner: Box::new(driver),
+                wda_client: None,
+            })
+        }
+        ResolvedLocalTarget::IosWda { device_id, adapter } => {
+            let wda_client = lusor_drivers::wda::WdaClient::new(adapter.url()).ok();
+            BoxedLocalBackend::Ios(LocalIosBackend {
+                device: Some(device_id),
+                driver_name: "wda",
+                inner: Box::new(adapter),
+                wda_client,
+            })
+        }
+    };
+
+    let driver_name = backend.driver_name();
+    let engine = InteractEngine::new(backend);
+    Ok(LocalLiveDevice {
+        device_id,
+        driver_name,
+        engine,
+        last_screen_size: initial_size,
+    })
+}
+
+impl LiveDevice for LocalLiveDevice {
+    fn platform(&self) -> Platform {
+        self.engine.platform()
+    }
+
+    fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
+    fn driver_name(&self) -> &str {
+        self.driver_name
+    }
+
+    fn screen_size(&self) -> Option<ScreenSize> {
+        self.last_screen_size
+    }
+
+    fn capture_frame(&mut self) -> Result<Vec<u8>, CliError> {
+        self.engine.backend_mut().screenshot()
+    }
+
+    fn snapshot(&mut self) -> Result<SnapshotScreen, CliError> {
+        let screen = self.engine.state().map_err(map_interact_error)?;
+        if let Some(size) = screen.size {
+            if size.width > 0 && size.height > 0 {
+                self.last_screen_size = Some(size);
+            }
+        }
+        Ok(screen)
+    }
+
+    fn perform_action(&mut self, action: &LiveAction) -> Result<LiveActionOutcome, CliError> {
+        execute_live_action_on_engine(&mut self.engine, action)
+    }
+}
+
+impl RecordDevice for LocalLiveDevice {
+    fn platform(&self) -> Platform {
+        LiveDevice::platform(self)
+    }
+
+    fn device_id(&self) -> &str {
+        LiveDevice::device_id(self)
+    }
+
+    fn driver_name(&self) -> &str {
+        LiveDevice::driver_name(self)
+    }
+
+    fn snapshot(&mut self) -> Result<SnapshotScreen, CliError> {
+        LiveDevice::snapshot(self)
+    }
+
+    fn capture_frame(&mut self) -> Result<Vec<u8>, CliError> {
+        LiveDevice::capture_frame(self)
+    }
 }
 
 impl InteractBackend for BoxedLocalBackend {
@@ -914,11 +1059,35 @@ pub fn execute_engine_snapshot<B: InteractBackend>(
     engine: &mut InteractEngine<B>,
     interactive: bool,
 ) -> Result<CommandOutput, CliError> {
+    execute_engine_snapshot_with_format(engine, interactive, OutputFormat::Compact, false)
+}
+
+/// Runs `snapshot` or `read` on an [`InteractEngine`] using an explicit [`OutputFormat`].
+///
+/// # Errors
+///
+/// Returns [`CliError`] on driver read failure.
+pub fn execute_engine_snapshot_with_format<B: InteractBackend>(
+    engine: &mut InteractEngine<B>,
+    interactive: bool,
+    format: OutputFormat,
+    include_markdown_field: bool,
+) -> Result<CommandOutput, CliError> {
     let screen: SnapshotScreen = engine.state().map_err(map_interact_error)?;
-    let text = format_snapshot_compact(&screen, interactive);
+    let text = match format {
+        OutputFormat::Markdown => format_snapshot_markdown(&screen, interactive),
+        OutputFormat::Compact | OutputFormat::Json => format_snapshot_compact(&screen, interactive),
+    };
     let mut json_val = snapshot_to_json(&screen, interactive);
     if let Value::Object(map) = &mut json_val {
         map.insert("interactive".to_string(), json!(interactive));
+        map.insert("format".to_string(), json!(format.as_str()));
+        if include_markdown_field || format == OutputFormat::Markdown {
+            map.insert(
+                "markdown".to_string(),
+                json!(format_snapshot_markdown(&screen, interactive)),
+            );
+        }
     }
     Ok(CommandOutput::ok(text, json_val))
 }
@@ -1125,7 +1294,9 @@ pub fn execute_engine_open<B: InteractBackend>(
     ))
 }
 
-fn active_or_default_screen<B: InteractBackend>(engine: &InteractEngine<B>) -> ScreenSize {
+pub(crate) fn active_or_default_screen<B: InteractBackend>(
+    engine: &InteractEngine<B>,
+) -> ScreenSize {
     if let Some(size) = engine.active_snapshot().and_then(|s| s.size) {
         if size.width > 0 && size.height > 0 {
             return size;
@@ -1137,7 +1308,7 @@ fn active_or_default_screen<B: InteractBackend>(engine: &InteractEngine<B>) -> S
     }
 }
 
-/// Executes local `phone snapshot`.
+/// Executes local `phone snapshot`, honoring `--format`.
 ///
 /// # Errors
 ///
@@ -1146,8 +1317,24 @@ pub fn run_local_snapshot(
     global: &GlobalOptions,
     interactive: bool,
 ) -> Result<CommandOutput, CliError> {
+    let fmt = global.output_format();
     with_local_engine(global, |engine, _| {
-        execute_engine_snapshot(engine, interactive)
+        execute_engine_snapshot_with_format(engine, interactive, fmt, false)
+    })
+}
+
+/// Executes local `phone read` (Markdown by default unless overridden by `--format`/`--json`).
+///
+/// # Errors
+///
+/// Returns [`CliError`] if device routing or UI tree capture fails.
+pub fn run_local_read(
+    global: &GlobalOptions,
+    interactive: bool,
+) -> Result<CommandOutput, CliError> {
+    let fmt = global.read_output_format();
+    with_local_engine(global, |engine, _| {
+        execute_engine_snapshot_with_format(engine, interactive, fmt, true)
     })
 }
 

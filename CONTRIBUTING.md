@@ -1,36 +1,64 @@
 # Contributing to phone-cli
 
-`github.com/lusor-ai/phone-cli` is the open-source home for the Rust `phone` CLI, built-in stdio MCP server, agent skills under `skills/`, IDE integrations under `integrations/`, and the experimental pure-Blood companion under `experimental/phone-cli-blood/`.
+`github.com/lusor-ai/phone-cli` is the single pull request home for the Rust `phone` CLI and MCP server, mobile app skills under `skills/`, sanitized app maps under `app_maps/`, and documentation under `docs/`. `github.com/lusor-ai/skills` is a read-only mirror synced automatically from this catalog, and `browseapps.sh` renders interactive visual App Maps and verified guides from the same files.
 
 ## Contributor License Agreement
 
-Before a pull request can be merged, contributors sign the Lusor Contributor License Agreement (v1.0) at [lusor.ai/cla](https://lusor.ai/cla) (full text in [CLA.md](./CLA.md)). The v1.0 CLA covers contributions submitted to any Lusor repository, so contributors who have already signed it on another Lusor repository do not need to sign again. After signing, comment `@cla-bot check` on your pull request to trigger a recheck.
+Before a pull request can be merged, contributors sign the Lusor Contributor License Agreement (v1.0) at [lusor.ai/cla](https://lusor.ai/cla) (full text in [CLA.md](./CLA.md)). The v1.0 CLA covers contributions submitted to any Lusor repository, including `github.com/lusor-ai/phone-cli`, so contributors who have already signed it on another Lusor repository do not need to sign again. After signing, comment `@cla-bot check` on your pull request to trigger a recheck.
 
-## Pull request guidelines
+## Pull request types
 
-### 1. CLI, drivers, and MCP server (`crates/`)
+### 1. CLI, drivers, and MCP server
 
-Keep changes focused, avoid `unsafe` code and `.unwrap()` calls in production paths, and keep local phone control free of model API keys and telemetry.
+The Rust workspace lives under `crates/`. Keep changes focused, avoid `unsafe` code and `.unwrap()` calls in production paths, and keep local control free of model API keys and telemetry.
 
 Verify your branch from `crates/` before opening a pull request:
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy -p phone-cli --all-targets -- -D warnings
-cargo test -p phone-cli -p lusor-format -p lusor-drivers
+cargo test -p phone-cli
 ```
 
-Include a short note in your pull request describing the device or emulator and OS version you tested against. Local phone control supports iPhone over USB, Wi-Fi, Tailscale, isolated WebDriverAgent tunnels (`--wda-url`), and iOS Simulators, and Android over Wi-Fi (`adb connect` and Wireless Debugging), USB `adb`, and Android Emulators.
+Include a short note in your pull request describing the real device or emulator and OS version you tested against. Remember that local phone control supports iPhone over USB, Wi-Fi, Tailscale, isolated WebDriverAgent tunnels (`--wda-url`), and iOS Simulators, and Android over Wi-Fi (`adb connect` and Wireless Debugging), USB `adb`, and Android Emulators.
 
-### 2. Agent skills and integrations (`skills/`, `integrations/`)
+### 2. App skills (`skills/<app>/SKILL.md`)
 
-- Keep instructions deterministic and clear for `phone devices`, `phone doctor`, `phone snapshot`, `phone tap`, `phone type`, `phone swipe`, `phone scroll`, `phone press`, `phone open`, `phone screenshot`, `phone cdp`, and `phone mcp`.
-- Never include personal credentials, emails, phone numbers, session IDs, or API tokens.
-- Verify packaging scripts with `node --check bin/phone.js` and `bash -n install.sh`.
+Add reusable, deterministic playbooks for mobile apps under `skills/<app>/SKILL.md` (with optional `references/*.md` files when needed).
+
+- Write clear, concise steps that work with `phone snapshot`, `phone tap`, `phone type`, `phone scroll`, and `phone press`.
+- Never include personal account credentials, emails, phone numbers, session IDs, or private tokens.
+- Note the app version, platform (`ios` or `android`), and device or emulator used to verify the skill.
+
+### 3. Sanitized app maps (`app_maps/<app>/app-map.json`)
+
+App maps store sanitized screen graphs that power `phone map route` and visual App Maps on `browseapps.sh`. Every submitted file must follow [app_maps/SCHEMA.md](./app_maps/SCHEMA.md).
+
+Capture, sanitize, and verify your map locally before committing:
+
+```bash
+# 1. Explore an app locally with zero LLM API keys (supports --checkpoint and --resume)
+phone walk --app com.android.settings --max-steps 20 --max-depth 3 \
+  --checkpoint /tmp/walk.checkpoint.json \
+  --out /tmp/raw-map.json
+
+# Or record transitions while navigating manually on your phone:
+phone map record --steps 15 --interval-ms 1000 --out /tmp/raw-map.json
+
+# 2. Scrub PII, secrets, session IDs, and raw coordinate-only point edges
+phone map sanitize /tmp/raw-map.json --out app_maps/android-settings/app-map.json
+
+# 3. Verify strict schema compliance and route lookup
+phone map validate app_maps/android-settings/app-map.json --strict
+phone map show app_maps/android-settings/app-map.json --format mermaid
+phone map route app_maps/android-settings/app-map.json --to "Wi-Fi"
+```
+
+Pull requests adding or modifying `app_maps/<app>/app-map.json` must pass `phone map validate <path> --strict` with zero errors.
 
 ## Privacy and security rules
 
-Never commit personal emails, phone numbers, payment card numbers, bearer tokens, JWTs, API keys, pairing records, or raw session IDs. Report vulnerabilities privately via [SECURITY.md](./.github/SECURITY.md).
+Never commit personal emails, phone numbers, payment card numbers, bearer tokens, JWTs, API keys, pairing records, or raw `session_id` fields in code, fixtures, skills, or app maps. Do not add private hostnames or vendor-specific glue.
 
 ## License
 

@@ -1,0 +1,237 @@
+{
+  "schemaVersion": 1,
+  "app": "com.apple.Preferences",
+  "platform": "ios",
+  "sanitized": true,
+  "screens": [
+    {
+      "key": "k0f6abdb5f04bac72b9dd6d289bac2af9",
+      "app": "com.apple.Preferences",
+      "title": "Settings",
+      "layout": "cell,search,text|navigation_bar",
+      "controls": [
+        "Search",
+        "Airplane Mode",
+        "Wi-Fi",
+        "Bluetooth",
+        "Cellular",
+        "Notifications",
+        "Sounds & Haptics",
+        "Focus",
+        "General",
+        "Display & Brightness",
+        "Battery",
+        "Privacy & Security"
+      ]
+    },
+    {
+      "key": "kd96e868ac8c9bc583a643acb528e664d",
+      "app": "com.apple.Preferences",
+      "title": "Wi-Fi",
+      "layout": "cell,switch,text|navigation_bar",
+      "controls": [
+        "Wi-Fi",
+        "Ask to Join Networks",
+        "Auto-Join Hotspot"
+      ]
+    },
+    {
+      "key": "k6feb45e9bf4badabaea646d0f41fe04c",
+      "app": "com.apple.Preferences",
+      "title": "Bluetooth",
+      "layout": "cell,switch,text|navigation_bar",
+      "controls": [
+        "Bluetooth"
+      ]
+    },
+    {
+      "key": "ke6e7bf3990b8b3750154d63e908f09d1",
+      "app": "com.apple.Preferences",
+      "title": "General",
+      "layout": "cell,text|navigation_bar",
+      "controls": [
+        "About",
+        "Software Update",
+        "AirDrop",
+        "AirPlay & Continuity",
+        "iPhone Storage",
+        "Language & Region",
+        "Date & Time",
+        "Keyboard",
+        "VPN & Device Management"
+      ]
+    },
+    {
+      "key": "kcbe1249e5fef8cb51401e92334f3e97a",
+      "app": "com.apple.Preferences",
+      "title": "About",
+      "layout": "cell,text|navigation_bar",
+      "controls": [
+        "Name",
+        "iOS Version",
+        "Model Name"
+      ]
+    },
+    {
+      "key": "kdb5c78040a325e3c4a53eab4bc620329",
+      "app": "com.apple.Preferences",
+      "title": "Software Update",
+      "layout": "cell,text|navigation_bar",
+      "controls": [
+        "Automatic Updates",
+        "Beta Updates"
+      ]
+    },
+    {
+      "key": "k2e658d5d75bb5d671996e2dac772dc83",
+      "app": "com.apple.Preferences",
+      "title": "AirDrop",
+      "layout": "cell,switch,text|navigation_bar",
+      "controls": [
+        "Receiving Off",
+        "Contacts Only",
+        "Everyone for 10 Minutes"
+      ]
+    },
+    {
+      "key": "k38de6e67435e7d2113b16fe30809a48d",
+      "app": "com.apple.Preferences",
+      "title": "Display & Brightness",
+      "layout": "cell,slider,switch,text|navigation_bar",
+      "controls": [
+        "Light",
+        "Dark",
+        "Automatic",
+        "True Tone",
+        "Night Shift",
+        "Auto-Lock",
+        "Text Size"
+      ]
+    },
+    {
+      "key": "k400ea180f2b07cf080c6935b9d1e3d0a",
+      "app": "com.apple.Preferences",
+      "title": "Battery",
+      "layout": "cell,switch,text|navigation_bar",
+      "controls": [
+        "Battery Percentage",
+        "Low Power Mode",
+        "Battery Health & Charging"
+      ]
+    },
+    {
+      "key": "kdfb4b7451bfb025d58b0b83d09dbf92a",
+      "app": "com.apple.Preferences",
+      "title": "Privacy & Security",
+      "layout": "cell,text|navigation_bar",
+      "controls": [
+        "Location Services",
+        "Tracking",
+        "Camera",
+        "Microphone",
+        "Photos"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "k0f6abdb5f04bac72b9dd6d289bac2af9",
+      "app": "com.apple.Preferences",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Wi-Fi"
+      },
+      "to": "kd96e868ac8c9bc583a643acb528e664d",
+      "count": 3
+    },
+    {
+      "from": "k0f6abdb5f04bac72b9dd6d289bac2af9",
+      "app": "com.apple.Preferences",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Bluetooth"
+      },
+      "to": "k6feb45e9bf4badabaea646d0f41fe04c",
+      "count": 2
+    },
+    {
+      "from": "k0f6abdb5f04bac72b9dd6d289bac2af9",
+      "app": "com.apple.Preferences",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "General"
+      },
+      "to": "ke6e7bf3990b8b3750154d63e908f09d1",
+      "count": 4
+    },
+    {
+      "from": "ke6e7bf3990b8b3750154d63e908f09d1",
+      "app": "com.apple.Preferences",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "About"
+      },
+      "to": "kcbe1249e5fef8cb51401e92334f3e97a",
+      "count": 3
+    },
+    {
+      "from": "ke6e7bf3990b8b3750154d63e908f09d1",
+      "app": "com.apple.Preferences",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Software Update"
+      },
+      "to": "kdb5c78040a325e3c4a53eab4bc620329",
+      "count": 2
+    },
+    {
+      "from": "ke6e7bf3990b8b3750154d63e908f09d1",
+      "app": "com.apple.Preferences",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "AirDrop"
+      },
+      "to": "k2e658d5d75bb5d671996e2dac772dc83",
+      "count": 1
+    },
+    {
+      "from": "k0f6abdb5f04bac72b9dd6d289bac2af9",
+      "app": "com.apple.Preferences",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Display & Brightness"
+      },
+      "to": "k38de6e67435e7d2113b16fe30809a48d",
+      "count": 2
+    },
+    {
+      "from": "k0f6abdb5f04bac72b9dd6d289bac2af9",
+      "app": "com.apple.Preferences",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Battery"
+      },
+      "to": "k400ea180f2b07cf080c6935b9d1e3d0a",
+      "count": 2
+    },
+    {
+      "from": "k0f6abdb5f04bac72b9dd6d289bac2af9",
+      "app": "com.apple.Preferences",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Privacy & Security"
+      },
+      "to": "kdfb4b7451bfb025d58b0b83d09dbf92a",
+      "count": 2
+    }
+  ]
+}

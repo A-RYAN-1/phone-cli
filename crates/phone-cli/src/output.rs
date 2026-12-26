@@ -105,15 +105,17 @@ impl CliError {
     }
 }
 
-/// Command execution payload rendered as either compact text or JSON.
+/// Command execution payload rendered as compact text, Markdown, or JSON.
 #[derive(Debug, Clone)]
 pub struct CommandOutput {
-    /// Compact plain-text representation.
+    /// Text representation (compact or Markdown).
     pub text: String,
     /// Structured JSON fields merged with `"ok": true`.
     pub json: Value,
     /// Process exit code (defaults to [`EXIT_OK`]).
     pub exit_code: u8,
+    /// Suppresses final emission when the command already flushed output (e.g. long-lived bridge).
+    pub(crate) emitted: bool,
 }
 
 impl CommandOutput {
@@ -124,6 +126,7 @@ impl CommandOutput {
             text: text.into(),
             json,
             exit_code: EXIT_OK,
+            emitted: false,
         }
     }
 
@@ -131,6 +134,13 @@ impl CommandOutput {
     #[must_use]
     pub const fn with_exit_code(mut self, exit_code: u8) -> Self {
         self.exit_code = exit_code;
+        self
+    }
+
+    /// Marks this output as already written and flushed to stdout.
+    #[must_use]
+    pub const fn mark_emitted(mut self) -> Self {
+        self.emitted = true;
         self
     }
 
@@ -154,16 +164,18 @@ impl CommandOutput {
     }
 }
 
-/// Writes plain text to stdout, appending a trailing newline when absent.
+/// Writes plain text to stdout, appending a trailing newline when absent, and flushes.
 #[must_use]
 pub fn write_stdout_line(text: &str) -> u8 {
     let mut stdout = io::stdout().lock();
     let res = if text.is_empty() {
         Ok(())
     } else if text.ends_with('\n') {
-        stdout.write_all(text.as_bytes())
+        stdout
+            .write_all(text.as_bytes())
+            .and_then(|()| stdout.flush())
     } else {
-        writeln!(stdout, "{text}")
+        writeln!(stdout, "{text}").and_then(|()| stdout.flush())
     };
     if res.is_err() {
         EXIT_RUNTIME
@@ -200,9 +212,12 @@ pub fn write_json_stdout<T: Serialize>(value: &T, exit_code: u8) -> u8 {
     }
 }
 
-/// Emits a [`CommandOutput`] in either compact text or `--json` mode.
+/// Emits a [`CommandOutput`] in either text or `--json` mode.
 #[must_use]
 pub fn emit_output(output: &CommandOutput, json_mode: bool) -> u8 {
+    if output.emitted {
+        return output.exit_code;
+    }
     if json_mode {
         write_json_stdout(&output.to_json_envelope(), output.exit_code)
     } else if output.exit_code == EXIT_OK {
@@ -257,7 +272,7 @@ pub fn is_element_interactive(el: &InteractElement) -> bool {
 
 /// Extracts per-element native interactivity flags when `screen.formatted` carries a 1-to-1
 /// `lusor-format` default tree (where interactive Android nodes carry a `[N]<Class ...` prefix).
-fn parse_formatted_interactivity(screen: &SnapshotScreen) -> Option<Vec<bool>> {
+pub(crate) fn parse_formatted_interactivity(screen: &SnapshotScreen) -> Option<Vec<bool>> {
     let formatted = screen.formatted.as_deref()?;
     let mut lines = formatted.lines();
     let first = lines.next()?;
@@ -289,7 +304,7 @@ fn parse_formatted_interactivity(screen: &SnapshotScreen) -> Option<Vec<bool>> {
     Some(flags)
 }
 
-fn is_snapshot_element_interactive(
+pub(crate) fn is_snapshot_element_interactive(
     el: &InteractElement,
     idx: usize,
     native_flags: Option<&[bool]>,
@@ -407,6 +422,183 @@ pub fn format_snapshot_compact(screen: &SnapshotScreen, interactive_only: bool) 
         out.push_str("\n(no elements)");
     }
     out
+}
+
+/// Formats a [`SnapshotScreen`] into clean, deterministic, zero-LLM-key Markdown.
+///
+/// Emits a `# <app>` header, `seq` and screen dimensions metadata, and readable text and
+/// interactive elements in reading order with `[eN]` refs, values, and state badges
+/// (`checked`, `selected`, `disabled`), deduplicating identical `text`/`desc` labels and
+/// skipping empty layout wrappers.
+#[must_use]
+pub fn format_snapshot_markdown(screen: &SnapshotScreen, interactive_only: bool) -> String {
+    let mut out = String::new();
+    let header = screen
+        .app
+        .as_deref()
+        .map(trim_js_whitespace)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Screen");
+    let _ = writeln!(out, "# {}", escape_markdown_inline(header));
+    out.push('\n');
+
+    let _ = write!(out, "> seq: {}", screen.seq);
+    if let Some(size) = screen.size {
+        let _ = write!(out, " | screen: {}x{}", size.width, size.height);
+    }
+
+    let native_flags = parse_formatted_interactivity(screen);
+    let mut shown = 0usize;
+    let mut last_static_key: Option<String> = None;
+
+    for (idx, el) in screen.elements.iter().enumerate() {
+        let interactive = is_snapshot_element_interactive(el, idx, native_flags.as_deref());
+        if interactive_only && !interactive {
+            continue;
+        }
+        if append_markdown_element(
+            &mut out,
+            el,
+            idx,
+            interactive,
+            shown == 0,
+            &mut last_static_key,
+        ) {
+            shown += 1;
+        }
+    }
+
+    if shown == 0 {
+        out.push_str("\n\n_(no elements)_");
+    }
+    out
+}
+
+fn append_markdown_element(
+    out: &mut String,
+    el: &InteractElement,
+    idx: usize,
+    interactive: bool,
+    first_item: bool,
+    last_static_key: &mut Option<String>,
+) -> bool {
+    let text = el
+        .text
+        .as_deref()
+        .map(trim_js_whitespace)
+        .filter(|s| !s.is_empty());
+    let desc = el
+        .desc
+        .as_deref()
+        .map(trim_js_whitespace)
+        .filter(|s| !s.is_empty());
+    let val = el
+        .value
+        .as_deref()
+        .map(trim_js_whitespace)
+        .filter(|s| !s.is_empty());
+    let has_state =
+        el.checked == Some(true) || el.selected == Some(true) || el.disabled == Some(true);
+
+    if !interactive && text.is_none() && desc.is_none() && val.is_none() && !has_state {
+        return false;
+    }
+
+    let (primary_label, secondary_desc) = match (text, desc) {
+        (Some(t), Some(d)) if t.eq_ignore_ascii_case(d) => (Some(t), None),
+        (Some(t), Some(d)) => (Some(t), Some(d)),
+        (Some(t), None) => (Some(t), None),
+        (None, Some(d)) => (Some(d), None),
+        (None, None) => (
+            el.id
+                .as_deref()
+                .map(trim_js_whitespace)
+                .filter(|s| !s.is_empty() && interactive),
+            None,
+        ),
+    };
+
+    if interactive {
+        *last_static_key = None;
+    } else {
+        let dedup_key = format!(
+            "{}|{}|{}",
+            primary_label.unwrap_or("").to_ascii_lowercase(),
+            secondary_desc.unwrap_or("").to_ascii_lowercase(),
+            val.unwrap_or("").to_ascii_lowercase()
+        );
+        if last_static_key.as_deref() == Some(dedup_key.as_str()) {
+            return false;
+        }
+        *last_static_key = Some(dedup_key);
+    }
+
+    let ref_tok = el.r#ref.as_deref().unwrap_or("");
+    let fallback_ref;
+    let ref_label = if ref_tok.is_empty() {
+        fallback_ref = format!("e{idx}");
+        fallback_ref.as_str()
+    } else {
+        ref_tok
+    };
+    let role = short_role(&el.class);
+
+    if first_item {
+        out.push('\n');
+    }
+    out.push('\n');
+
+    if interactive {
+        let _ = write!(out, "- **[{ref_label}]** `{role}`");
+    } else if role == "text" || role == "view" {
+        let _ = write!(out, "- [{ref_label}]");
+    } else {
+        let _ = write!(out, "- [{ref_label}] `{role}`");
+    }
+
+    if let Some(lbl) = primary_label {
+        let _ = write!(out, " {}", escape_markdown_inline(lbl));
+    }
+    if let Some(extra_desc) = secondary_desc {
+        let _ = write!(out, " ({})", escape_markdown_inline(extra_desc));
+    }
+    if let Some(v) = val {
+        let dup_of_label = primary_label.is_some_and(|lbl| lbl.eq_ignore_ascii_case(v));
+        if !dup_of_label {
+            let _ = write!(out, " = \"{}\"", escape_inline(v));
+        }
+    }
+    if el.checked == Some(true) {
+        out.push_str(" `[checked]`");
+    }
+    if el.selected == Some(true) {
+        out.push_str(" `[selected]`");
+    }
+    if el.disabled == Some(true) {
+        out.push_str(" `[disabled]`");
+    }
+    true
+}
+
+fn escape_markdown_inline(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        match ch {
+            '\n' | '\r' | '\t' => {
+                if !prev_space {
+                    out.push(' ');
+                    prev_space = true;
+                }
+            }
+            c if c.is_control() => {}
+            c => {
+                prev_space = c == ' ';
+                out.push(c);
+            }
+        }
+    }
+    out.trim().to_string()
 }
 
 /// Serializes a [`SnapshotScreen`] into structured JSON, optionally filtering to interactive elements.

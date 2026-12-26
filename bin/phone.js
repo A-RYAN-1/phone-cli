@@ -8,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const pkg = require("../package.json");
-const VERSION = process.env.PHONE_CLI_VERSION || pkg.version || "0.1.1";
+const VERSION = process.env.PHONE_CLI_VERSION || pkg.version || "0.4.0";
 const REPO_BASE =
   process.env.PHONE_CLI_BASE_URL ||
   "https://github.com/lusor-ai/phone-cli/releases/download";
