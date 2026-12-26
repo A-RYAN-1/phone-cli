@@ -4,6 +4,8 @@
 
 Let your agent control any phone.
 
+![phone-cli controlling a real iPhone and Android from the terminal](.github/assets/phone-cli-demo.png)
+
 `phone-cli` gives coding agents a single command-line tool and stdio MCP server for real iPhones, Android phones, emulators, and optional cloud phones. Local mode runs directly on your machine with no Lusor account, no model API key, and no telemetry.
 
 ```bash
