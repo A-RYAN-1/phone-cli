@@ -21,8 +21,8 @@ Your coding agent handles reasoning, and `phone` runs deterministic device comma
 - **Built-in zero-Xcode iOS 27+ control.** Connects to a real iPhone over USB, Wi-Fi, or Tailscale from macOS, Linux, or Windows using the native iOS 27 accessibility tree and HID input. No Xcode, no WebDriverAgent, and no Apple Developer signing are required on iOS 27 and later. Older iOS versions and iOS Simulators remain supported via `--wda-url`.
 - **Android parity out of the box.** Connects over USB `adb`, Wireless Debugging over Wi-Fi (`adb pair` and `adb connect`), or Android Emulators with the same CLI verbs and snapshot refs.
 - **Generational snapshot refs.** `phone snapshot` assigns a monotonic `seq` number and `e0..eN` element refs. Passing `--seq <n>` on `phone tap` or `phone type --ref` rejects stale refs with `StaleRefError` and returns a fresh screen instead of tapping the wrong control.
-- **Built-in agent MCP and skills.** Run `phone mcp` for a stdio JSON-RPC 2.0 MCP server (11 tools in published `v0.1.0`, expanding to 16 supported tool names across upcoming `v0.2.0` and `v0.3.0`), or run `phone skill install --agent <agent>` to install the bundled skill for Claude Code (`--agent claude`), Codex, Cursor, OpenClaw, Hermes, or Pi.
-- **Browser inspection, app maps, local Live View, and recording.** Published `v0.1.0` inspects Android Chrome and WebViews via `phone cdp`. Upcoming `v0.2.0` adds `phone read`, `--format <compact|markdown|json>`, `phone browser`, and an iOS 27+ WebKit Inspector WebSocket bridge. Upcoming `v0.3.0` adds `phone map`, zero-LLM-key local BFS exploration with `phone walk`, and local loopback browser Live View with `phone live`. Upcoming `v0.4.0` adds local session recording with `phone record` and offline loop, OCR, and Whisper analysis with `phone watch`.
+- **Built-in agent MCP and skills.** Run `phone mcp` for a stdio JSON-RPC 2.0 MCP server (15 tools returned by `tools/list` and 16 accepted tool names including the backward-compatible `phone_cdp` alias), or run `phone skill install --agent <agent>` to install all 4 bundled skill files (`SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`) for Claude Code (`--agent claude`), Codex, Cursor, OpenClaw, Hermes, or Pi.
+- **Browser inspection, app maps, local Live View, and recording.** `phone-cli` `v0.4.0` ships all 19 flat CLI commands, `--format <compact|markdown|json>` (alias `md`), `phone read [-i]` for Markdown screen output, `phone browser` (keeping `phone cdp` as an alias) with `phone browser call` and an iOS 27+ WebKit Inspector WebSocket bridge, `phone map` and zero-LLM-key local BFS exploration with `phone walk`, local loopback browser Live View with `phone live`, session recording with `phone record`, and offline loop, OCR, and Whisper analysis with `phone watch`.
 - **Optional Lusor Cloud graduation.** Pass `--cloud` with `LUSOR_API_KEY` to run the same control commands and `phone mcp` against hosted Lusor Cloud iPhones and Cloud Androids.
 
 ## Platform summary
@@ -47,7 +47,7 @@ Your coding agent handles reasoning, and `phone` runs deterministic device comma
     Connect an Android phone over USB adb, Wireless Debugging on Wi-Fi, or an Android Emulator.
   </Card>
   <Card title="Command reference" icon="terminal" href="/commands/reference">
-    Inspect every global option, command, selector form, and version boundary.
+    Inspect every global option, all 19 commands, output formats, and selector forms.
   </Card>
 </CardGroup>
 

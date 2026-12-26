@@ -11,9 +11,9 @@ use lusor_format::Platform;
 use serde_json::{json, Value};
 
 use crate::cli::{
-    normalize_press_key_name, BrowserProtocol, CdpAction, Command, Direction, DoctorTarget,
-    GlobalOptions, MapAction, MapInput, MapShowFormat, OutputFormat, SwipeSpec, TapSpec, TypeSpec,
-    VERSION,
+    normalize_press_key_name, BrowserProtocol, CdpAction, Command, DevicesAction, Direction,
+    DoctorTarget, GlobalOptions, MapAction, MapInput, MapShowFormat, OutputFormat,
+    SnapshotScreenshotSpec, SwipeSpec, TapSpec, TypeSpec, VERSION,
 };
 use crate::dispatch_command;
 use crate::output::{CliError, CommandOutput, EXIT_OK};
@@ -174,11 +174,35 @@ where
             } else {
                 out.text
             };
+            let mut content = vec![json!({ "type": "text", "text": text })];
+            if matches!(
+                cmd,
+                Command::Snapshot {
+                    screenshot: Some(_),
+                    ..
+                } | Command::Read {
+                    screenshot: Some(_),
+                    ..
+                }
+            ) {
+                if let Some(b64) = structured
+                    .pointer("/screenshot/base64")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    let mime = structured
+                        .pointer("/screenshot/mimeType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("image/png");
+                    content.push(json!({
+                        "type": "image",
+                        "data": b64,
+                        "mimeType": mime
+                    }));
+                }
+            }
             let mut result = serde_json::Map::new();
-            result.insert(
-                "content".to_string(),
-                json!([{ "type": "text", "text": text }]),
-            );
+            result.insert("content".to_string(), Value::Array(content));
             result.insert("structuredContent".to_string(), structured);
             if is_error {
                 result.insert("isError".to_string(), json!(true));
@@ -244,7 +268,7 @@ pub fn parse_mcp_tool_call(
     }
 
     let cmd = match tool_name {
-        "phone_devices" => Command::Devices,
+        "phone_devices" => Command::Devices(DevicesAction::List),
         "phone_doctor" => {
             let target = match args.get("target").and_then(Value::as_str) {
                 None | Some("" | "all") => DoctorTarget::All,
@@ -265,26 +289,48 @@ pub fn parse_mcp_tool_call(
                 .get("interactive")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let screenshot = args
+                .get("screenshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                .then_some(SnapshotScreenshotSpec {
+                    path: None,
+                    base64: true,
+                });
             if let Some(raw_fmt) = args.get("format").and_then(Value::as_str) {
                 let fmt = OutputFormat::parse(raw_fmt)?;
                 global.format = fmt;
                 global.format_explicit = true;
                 global.json = fmt == OutputFormat::Json;
             }
-            Command::Snapshot { interactive }
+            Command::Snapshot {
+                interactive,
+                screenshot,
+            }
         }
         "phone_read" => {
             let interactive = args
                 .get("interactive")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let screenshot = args
+                .get("screenshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                .then_some(SnapshotScreenshotSpec {
+                    path: None,
+                    base64: true,
+                });
             if let Some(raw_fmt) = args.get("format").and_then(Value::as_str) {
                 let fmt = OutputFormat::parse(raw_fmt)?;
                 global.format = fmt;
                 global.format_explicit = true;
                 global.json = fmt == OutputFormat::Json;
             }
-            Command::Read { interactive }
+            Command::Read {
+                interactive,
+                screenshot,
+            }
         }
         "phone_tap" => Command::Tap(parse_mcp_tap(args)?),
         "phone_type" => Command::Type(parse_mcp_type(args)?),
@@ -716,11 +762,12 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         ),
         tool_def(
             "phone_snapshot",
-            "Read the current phone UI tree stamped with generational seq and e0..eN refs.",
+            "Read the current phone UI tree stamped with generational seq and e0..eN refs, optionally including a PNG screenshot in the same call.",
             json!({
                 "type": "object",
                 "properties": {
                     "interactive": { "type": "boolean" },
+                    "screenshot": { "type": "boolean", "description": "Capture a PNG screenshot alongside the UI tree and return it as an image content block (default false)." },
                     "format": { "type": "string", "enum": ["compact", "markdown", "json"] },
                     "device": { "type": "string" },
                     "platform": { "type": "string", "enum": ["ios", "android"] },
@@ -731,11 +778,12 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         ),
         tool_def(
             "phone_read",
-            "Read the current phone screen as clean Markdown with generational seq and e0..eN refs.",
+            "Read the current phone screen as clean Markdown with generational seq and e0..eN refs, optionally including a PNG screenshot in the same call.",
             json!({
                 "type": "object",
                 "properties": {
                     "interactive": { "type": "boolean" },
+                    "screenshot": { "type": "boolean", "description": "Capture a PNG screenshot alongside the screen read and return it as an image content block (default false)." },
                     "format": { "type": "string", "enum": ["markdown", "compact", "json"] },
                     "device": { "type": "string" },
                     "platform": { "type": "string", "enum": ["ios", "android"] },

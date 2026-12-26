@@ -20,10 +20,10 @@ Usage:
   phone [global options] <command> [args]
 
 Commands:
-  devices                              List local iPhones, Androids, or Cloud phones
+  devices [rename|unname|wifi]         List, alias, or enable iPhone Wi-Fi on connected devices
   doctor [ios|android|cloud]           Check built-in iOS 27+, Android adb, or Lusor Cloud
-  snapshot (tree) [-i]                 Read UI tree with generational seq + e0..eN refs
-  read [-i]                            Read current screen as clean Markdown
+  snapshot (tree) [-i] [--screenshot]  Read UI tree with generational seq + e0..eN refs
+  read [-i] [--screenshot [path]]      Read current screen as clean Markdown
   tap <ref|x y|--text|...>             Tap by snapshot ref, coordinates, or selector
   type <text> [options]                Type text into focused field or target element
   swipe <dir|x1 y1 x2 y2>              Swipe by direction or coordinates
@@ -37,11 +37,12 @@ Commands:
   live [options]                       Serve a local loopback browser Live View with overlays
   record [options]                     Record timestamped steps, PNG frames, and optional video/audio
   watch <dir-or-video> [options]       Analyze a recording or video for loops, OCR, and audio
+  wda <setup|start|stop|status>        Build and run macOS Xcode WebDriverAgent (iOS 26 / Simulators)
   skill [show|install]                 Print or install the agent SKILL.md
   mcp                                  Run the stdio JSON-RPC 2.0 MCP server
 
 Global Options (accepted anywhere):
-  -d, --device <id>                    Target device serial, UDID, or cloud device ID
+  -d, --device <id-or-name>            Target device ID, custom alias, or display name
   --platform <ios|android>             Force mobile platform
   --wda-url <url>                      Optional iPhone WebDriverAgent URL (tunnel, iproxy, simulator)
   --cloud                              Run against Lusor Cloud Phones (requires LUSOR_API_KEY)
@@ -713,6 +714,134 @@ pub struct WatchSpec {
     pub out_path: Option<String>,
 }
 
+/// Parsed `phone wda setup` options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WdaSetupSpec {
+    /// Build unsigned for `iphonesimulator` instead of a signed physical device.
+    pub simulator: bool,
+    /// Optional explicit Apple development team ID.
+    pub team: Option<String>,
+    /// Reverse-DNS bundle identifier prefix for physical-device signing.
+    pub bundle_prefix: String,
+    /// Optional explicit path to the `ios-wda` source tree.
+    pub wda_source: Option<String>,
+    /// Clear cached `DerivedData` and rebuild from scratch.
+    pub rebuild: bool,
+    /// Timeout in seconds (`5..=600`).
+    pub timeout_s: u64,
+}
+
+/// Parsed `phone wda start` options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WdaStartSpec {
+    /// Local loopback TCP port on `127.0.0.1` (`1..=65535`, default `8100`).
+    pub port: u16,
+    /// Launch unsigned on a booted iOS Simulator instead of a physical iPhone.
+    pub simulator: bool,
+    /// Optional explicit Apple development team ID.
+    pub team: Option<String>,
+    /// Reverse-DNS bundle identifier prefix for physical-device signing.
+    pub bundle_prefix: String,
+    /// Optional explicit path to the `ios-wda` source tree.
+    pub wda_source: Option<String>,
+    /// Clear cached `DerivedData` and rebuild before launching.
+    pub rebuild: bool,
+    /// Keep the supervisor attached in the foreground instead of detaching.
+    pub foreground: bool,
+    /// Readiness timeout in seconds (`5..=600`, default `120`).
+    pub timeout_s: u64,
+}
+
+/// Parsed `phone wda stop` options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WdaStopSpec {
+    /// Local loopback TCP port of the managed WDA instance (`1..=65535`, default `8100`).
+    pub port: u16,
+    /// Graceful stop wait timeout in seconds (`5..=600`, default `120`).
+    pub timeout_s: u64,
+}
+
+/// Parsed `phone wda status` options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WdaStatusSpec {
+    /// Local loopback TCP port of the WDA instance to inspect (`1..=65535`, default `8100`).
+    pub port: u16,
+}
+
+/// Internal options for the detached `phone wda __serve` supervisor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WdaServeSpec {
+    /// Local loopback TCP port on `127.0.0.1`.
+    pub port: u16,
+    /// Remote on-device WDA TCP port (or `port` on iOS Simulator).
+    pub remote_port: u16,
+    /// Launch against a booted iOS Simulator instead of a physical device.
+    pub simulator: bool,
+    /// Optional Apple development team ID for physical-device signing.
+    pub team: Option<String>,
+    /// Reverse-DNS bundle identifier prefix for physical-device signing.
+    pub bundle_prefix: String,
+    /// Resolved `ios-wda` source directory containing `WebDriverAgent.xcodeproj`.
+    pub wda_source: String,
+    /// Resolved cached `DerivedData` directory.
+    pub derived_data: String,
+    /// Unique per-launch supervisor instance token.
+    pub instance_id: String,
+    /// Optional log file path recorded in the state file.
+    pub log_path: Option<String>,
+    /// Readiness timeout in seconds (`5..=600`).
+    pub timeout_s: u64,
+}
+
+/// Subcommand for `phone wda <setup|start|stop|status>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WdaAction {
+    /// Preflight Xcode and build `WebDriverAgentRunner` into the cache.
+    Setup(WdaSetupSpec),
+    /// Build if needed, launch `WebDriverAgent`, and wait for `/status` readiness.
+    Start(WdaStartSpec),
+    /// Stop a managed `phone wda` supervisor for `--port`.
+    Stop(WdaStopSpec),
+    /// Report supervisor and `/status` readiness for `--port`.
+    Status(WdaStatusSpec),
+    /// Hidden internal detached supervisor spawned by `phone wda start`.
+    Serve(WdaServeSpec),
+}
+
+/// Subcommand for `phone devices`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DevicesAction {
+    /// `phone devices` (list connected local or cloud devices).
+    List,
+    /// `phone devices rename <id-or-name> <new-name>` (alias `name`) or `--clear`.
+    Rename {
+        /// Target device ID, current alias, or real display name.
+        target: String,
+        /// New custom alias (`None` when `--clear` is specified).
+        alias: Option<String>,
+    },
+    /// `phone devices unname <id-or-name>` (clear custom alias).
+    Unname {
+        /// Target device ID, current alias, or real display name.
+        target: String,
+    },
+    /// `phone devices wifi [id-or-name]` (alias `enable-wifi`).
+    Wifi {
+        /// Optional target USB-attached iPhone UDID, alias, or display name.
+        target: Option<String>,
+    },
+}
+
+/// Optional screenshot capture parameters for `phone snapshot` and `phone read`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotScreenshotSpec {
+    /// Optional explicit output PNG path (`None` defaults to `./snapshot-seq-<seq>.png`,
+    /// or omits writing to disk when `base64` is `true`).
+    pub path: Option<String>,
+    /// Emit base64-encoded PNG data in output.
+    pub base64: bool,
+}
+
 /// Parsed CLI command.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -720,19 +849,23 @@ pub enum Command {
     Help(Option<String>),
     /// Show CLI version.
     Version,
-    /// `phone devices`
-    Devices,
+    /// `phone devices [rename|unname|wifi]`
+    Devices(DevicesAction),
     /// `phone doctor [ios|android|cloud]`
     Doctor(DoctorTarget),
     /// `phone snapshot` (alias `tree`)
     Snapshot {
         /// Filter output to interactive elements while preserving stamped refs.
         interactive: bool,
+        /// Optional simultaneous PNG screenshot capture.
+        screenshot: Option<SnapshotScreenshotSpec>,
     },
     /// `phone read` (clean Markdown screen output by default)
     Read {
         /// Filter output to interactive elements while preserving stamped refs.
         interactive: bool,
+        /// Optional simultaneous PNG screenshot capture.
+        screenshot: Option<SnapshotScreenshotSpec>,
     },
     /// `phone tap ...`
     Tap(TapSpec),
@@ -776,6 +909,8 @@ pub enum Command {
     Record(RecordSpec),
     /// `phone watch <recording-dir-or-video> [options]`
     Watch(WatchSpec),
+    /// `phone wda <setup|start|stop|status>`
+    Wda(WdaAction),
     /// `phone skill [show|install]`
     Skill(SkillAction),
     /// `phone mcp`
@@ -1016,6 +1151,7 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
         "live" => Command::Live(parse_live(tail)?),
         "record" => Command::Record(parse_record(tail)?),
         "watch" => Command::Watch(parse_watch(tail)?),
+        "wda" => Command::Wda(parse_wda(tail)?),
         "skill" => Command::Skill(parse_skill(tail)?),
         "mcp" => parse_mcp(tail)?,
         other if other.starts_with('-') => {
@@ -1039,10 +1175,10 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
 #[must_use]
 pub fn usage_for(verb: Option<&str>) -> &'static str {
     match verb {
-        Some("devices") => "Usage: phone devices [--cloud] [--wda-url <url>] [--json]\n",
+        Some("devices") => "Usage: phone devices [--cloud] [--wda-url <url>] [--json]\n       phone devices rename <id-or-name> <new-name>   (alias: name)\n       phone devices rename <id-or-name> --clear\n       phone devices unname <id-or-name>\n       phone devices wifi [id-or-name]                (alias: enable-wifi)\n",
         Some("doctor") => "Usage: phone doctor [ios|android|cloud] [--wda-url <url>] [--cloud] [--json]\n",
-        Some("snapshot" | "tree") => "Usage: phone snapshot [--interactive|-i] [--format <compact|markdown|json>] [--device <id>] [--platform <ios|android>] [--cloud] [--json]\n",
-        Some("read") => "Usage: phone read [--interactive|-i] [--format <compact|markdown|json>] [--device <id>] [--platform <ios|android>] [--cloud] [--json]\n",
+        Some("snapshot" | "tree") => "Usage: phone snapshot [--interactive|-i] [--screenshot [path]] [--base64] [--format <compact|markdown|json>] [--device <id-or-name>] [--platform <ios|android>] [--cloud] [--json]\n",
+        Some("read") => "Usage: phone read [--interactive|-i] [--screenshot [path]] [--base64] [--format <compact|markdown|json>] [--device <id-or-name>] [--platform <ios|android>] [--cloud] [--json]\n",
         Some("tap") => "Usage: phone tap <ref> [--seq <n>]\n       phone tap <x> <y>\n       phone tap --text|--desc|--res <val> [--index <n>]\n",
         Some("type") => "Usage: phone type <text> [--ref <eN> [--seq <n>] | --text|--desc|--res <val> [--index <n>]] [--clear] [--submit]\n",
         Some("swipe") => "Usage: phone swipe <up|down|left|right> [--ms <n>]\n       phone swipe <x1> <y1> <x2> <y2> [--ms <n>]\n",
@@ -1056,6 +1192,7 @@ pub fn usage_for(verb: Option<&str>) -> &'static str {
         Some("live") => "Usage: phone live [--port <0..65535>] [--interval-ms <100..10000>] [--read-only] [--open] [--device <id>] [--platform <ios|android>] [--wda-url <url>] [--json]\n",
         Some("record") => "Usage: phone record [--out <dir>] [--max-steps <1..500>] [--interval-ms <200..10000>] [--duration-s <1..600>] [--video] [--audio] [--audio-device <name>] [--sanitize] [--script] [--device <id>] [--platform <ios|android>] [--wda-url <url>] [--format <compact|markdown|json>] [--json]\n",
         Some("watch") => "Usage: phone watch <recording-dir-or-video> [--ocr auto|tesseract|byok|none] [--transcribe auto|whisper|none] [--byok-url <url>] [--byok-model <name>] [--max-frames <1..500>] [--fps <0.1..10.0>] [--loop-threshold <2..20>] [--out <path>] [--format <compact|markdown|json>] [--json]\n",
+        Some("wda") => "Usage: phone wda setup [--simulator] [--team <id>] [--bundle-prefix <id>] [--wda-source <dir>] [--rebuild] [--timeout-s <5..600>] [--device <udid>] [--json]\n       phone wda start [--port <1..65535>] [--simulator] [--team <id>] [--bundle-prefix <id>] [--wda-source <dir>] [--rebuild] [--foreground] [--timeout-s <5..600>] [--device <udid>] [--json]\n       phone wda stop [--port <1..65535>] [--timeout-s <5..600>] [--json]\n       phone wda status [--port <1..65535>] [--json]\n",
         Some("skill") => "Usage: phone skill [show|install] [--agent claude|codex|cursor|openclaw|hermes|pi] [--scope user|project] [--target <dir>]\n",
         Some("mcp") => "Usage: phone mcp [--device <id>] [--platform <ios|android>] [--wda-url <url>] [--cloud]\n",
         _ => ROOT_USAGE,
@@ -1126,13 +1263,144 @@ fn parse_platform(raw: &str) -> Result<Platform, CliError> {
 }
 
 fn parse_devices(args: &[String]) -> Result<Command, CliError> {
-    if let Some(first) = args.first() {
+    let Some(first) = args.first() else {
+        return Ok(Command::Devices(DevicesAction::List));
+    };
+    let tail = &args[1..];
+    match first.trim().to_ascii_lowercase().as_str() {
+        "rename" | "name" => parse_devices_rename(tail),
+        "unname" => parse_devices_unname(tail),
+        "wifi" | "enable-wifi" => parse_devices_wifi(tail),
+        _ => Err(CliError::bad_request(
+            "bad_request",
+            format!("unknown devices subcommand \"{first}\": expected rename, unname, or wifi"),
+        )),
+    }
+}
+
+fn parse_devices_rename(args: &[String]) -> Result<Command, CliError> {
+    let mut clear = false;
+    let mut positionals: Vec<String> = Vec::new();
+    let mut idx = 0usize;
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "--" {
+            positionals.extend(args[idx + 1..].iter().cloned());
+            break;
+        }
+        if arg == "--clear" {
+            clear = true;
+            idx += 1;
+        } else if arg.starts_with('-') {
+            return Err(CliError::bad_request(
+                "unsupported_option",
+                format!("unknown option \"{arg}\" for devices rename"),
+            ));
+        } else {
+            positionals.push(args[idx].clone());
+            idx += 1;
+        }
+    }
+
+    if clear {
+        if positionals.len() != 1 {
+            return Err(CliError::bad_request(
+                "bad_request",
+                "devices rename --clear requires exactly one <id-or-name> argument",
+            ));
+        }
+        let target = require_non_empty(&positionals[0], "devices rename")?;
+        return Ok(Command::Devices(DevicesAction::Rename {
+            target,
+            alias: None,
+        }));
+    }
+
+    match positionals.len() {
+        2 => {
+            let target = require_non_empty(&positionals[0], "devices rename")?;
+            let alias = positionals[1].clone();
+            Ok(Command::Devices(DevicesAction::Rename {
+                target,
+                alias: Some(alias),
+            }))
+        }
+        0 | 1 => Err(CliError::bad_request(
+            "bad_request",
+            "devices rename requires <id-or-name> <new-name> or <id-or-name> --clear",
+        )),
+        _ => Err(CliError::bad_request(
+            "bad_request",
+            format!(
+                "unexpected argument \"{}\" for devices rename",
+                positionals[2]
+            ),
+        )),
+    }
+}
+
+fn parse_devices_unname(args: &[String]) -> Result<Command, CliError> {
+    let mut positionals: Vec<String> = Vec::new();
+    let mut idx = 0usize;
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "--" {
+            positionals.extend(args[idx + 1..].iter().cloned());
+            break;
+        }
+        if arg.starts_with('-') {
+            return Err(CliError::bad_request(
+                "unsupported_option",
+                format!("unknown option \"{arg}\" for devices unname"),
+            ));
+        }
+        positionals.push(args[idx].clone());
+        idx += 1;
+    }
+    if positionals.len() != 1 {
         return Err(CliError::bad_request(
             "bad_request",
-            format!("devices takes no arguments (got \"{first}\")"),
+            "devices unname requires exactly one <id-or-name> argument",
         ));
     }
-    Ok(Command::Devices)
+    let target = require_non_empty(&positionals[0], "devices unname")?;
+    Ok(Command::Devices(DevicesAction::Unname { target }))
+}
+
+fn parse_devices_wifi(args: &[String]) -> Result<Command, CliError> {
+    let mut positionals: Vec<String> = Vec::new();
+    let mut idx = 0usize;
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "--" {
+            positionals.extend(args[idx + 1..].iter().cloned());
+            break;
+        }
+        if arg.starts_with('-') {
+            return Err(CliError::bad_request(
+                "unsupported_option",
+                format!("unknown option \"{arg}\" for devices wifi"),
+            ));
+        }
+        positionals.push(args[idx].clone());
+        idx += 1;
+    }
+    match positionals.len() {
+        0 => Ok(Command::Devices(DevicesAction::Wifi { target: None })),
+        1 => {
+            let target = require_non_empty(&positionals[0], "devices wifi")?;
+            Ok(Command::Devices(DevicesAction::Wifi {
+                target: Some(target),
+            }))
+        }
+        _ => Err(CliError::bad_request(
+            "bad_request",
+            format!(
+                "unexpected argument \"{}\" for devices wifi",
+                positionals[1]
+            ),
+        )),
+    }
 }
 
 fn parse_mcp(args: &[String]) -> Result<Command, CliError> {
@@ -1169,36 +1437,92 @@ fn parse_doctor(args: &[String]) -> Result<Command, CliError> {
     Ok(Command::Doctor(target))
 }
 
-fn parse_snapshot(args: &[String]) -> Result<Command, CliError> {
+fn parse_snapshot_or_read(
+    args: &[String],
+    verb: &str,
+) -> Result<(bool, Option<SnapshotScreenshotSpec>), CliError> {
     let mut interactive = false;
-    for arg in args {
-        match arg.as_str() {
-            "-i" | "--interactive" => interactive = true,
-            other => {
+    let mut screenshot_seen = false;
+    let mut screenshot_path: Option<String> = None;
+    let mut base64 = false;
+    let mut idx = 0usize;
+
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "-i" || arg == "--interactive" {
+            interactive = true;
+            idx += 1;
+        } else if arg == "--base64" {
+            base64 = true;
+            idx += 1;
+        } else if arg == "--screenshot" {
+            if screenshot_seen {
                 return Err(CliError::bad_request(
                     "bad_request",
-                    format!("unexpected argument \"{other}\" for snapshot"),
+                    "--screenshot is given more than once",
                 ));
             }
+            screenshot_seen = true;
+            if let Some(next) = args.get(idx + 1) {
+                if !next.starts_with('-') {
+                    if next.trim().is_empty() {
+                        return Err(CliError::bad_request(
+                            "bad_request",
+                            "--screenshot requires a non-empty path",
+                        ));
+                    }
+                    screenshot_path = Some(next.clone());
+                    idx += 2;
+                    continue;
+                }
+            }
+            idx += 1;
+        } else if let Some(val) = arg.strip_prefix("--screenshot=") {
+            if screenshot_seen {
+                return Err(CliError::bad_request(
+                    "bad_request",
+                    "--screenshot is given more than once",
+                ));
+            }
+            screenshot_seen = true;
+            screenshot_path = Some(require_non_empty(val, "--screenshot")?);
+            idx += 1;
+        } else {
+            return Err(CliError::bad_request(
+                "bad_request",
+                format!("unexpected argument \"{arg}\" for {verb}"),
+            ));
         }
     }
-    Ok(Command::Snapshot { interactive })
+
+    if base64 && !screenshot_seen {
+        return Err(CliError::bad_request(
+            "bad_request",
+            format!("--base64 requires --screenshot on {verb}"),
+        ));
+    }
+
+    let screenshot = screenshot_seen.then_some(SnapshotScreenshotSpec {
+        path: screenshot_path,
+        base64,
+    });
+    Ok((interactive, screenshot))
+}
+
+fn parse_snapshot(args: &[String]) -> Result<Command, CliError> {
+    let (interactive, screenshot) = parse_snapshot_or_read(args, "snapshot")?;
+    Ok(Command::Snapshot {
+        interactive,
+        screenshot,
+    })
 }
 
 fn parse_read(args: &[String]) -> Result<Command, CliError> {
-    let mut interactive = false;
-    for arg in args {
-        match arg.as_str() {
-            "-i" | "--interactive" => interactive = true,
-            other => {
-                return Err(CliError::bad_request(
-                    "bad_request",
-                    format!("unexpected argument \"{other}\" for read"),
-                ));
-            }
-        }
-    }
-    Ok(Command::Read { interactive })
+    let (interactive, screenshot) = parse_snapshot_or_read(args, "read")?;
+    Ok(Command::Read {
+        interactive,
+        screenshot,
+    })
 }
 
 #[allow(clippy::too_many_lines)]
@@ -2547,6 +2871,392 @@ fn parse_watch(args: &[String]) -> Result<WatchSpec, CliError> {
         fps: fps.unwrap_or(crate::watch::DEFAULT_WATCH_FPS),
         loop_threshold: loop_threshold.unwrap_or(crate::watch::DEFAULT_WATCH_LOOP_THRESHOLD),
         out_path,
+    })
+}
+
+fn parse_wda_port_flag(val: &str, flag: &str) -> Result<u16, CliError> {
+    let parsed = val.parse::<u16>().map_err(|_| {
+        CliError::bad_request(
+            "bad_request",
+            format!("{flag} must be an integer between 1 and 65535"),
+        )
+    })?;
+    if flag == "--port" {
+        crate::wda::validate_wda_port(parsed)
+    } else if parsed == 0 {
+        Err(CliError::bad_request(
+            "bad_request",
+            format!("{flag} must be an integer between 1 and 65535"),
+        ))
+    } else {
+        Ok(parsed)
+    }
+}
+
+fn parse_wda_timeout_flag(val: &str) -> Result<u64, CliError> {
+    let parsed = val.parse::<u64>().map_err(|_| {
+        CliError::bad_request(
+            "bad_request",
+            format!(
+                "--timeout-s must be an integer between {} and {}",
+                crate::wda::MIN_WDA_TIMEOUT_S,
+                crate::wda::MAX_WDA_TIMEOUT_S
+            ),
+        )
+    })?;
+    crate::wda::validate_wda_timeout_s(parsed)
+}
+
+#[allow(clippy::too_many_lines)]
+fn parse_wda(args: &[String]) -> Result<WdaAction, CliError> {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return Err(CliError::bad_request(
+            "bad_request",
+            "wda requires a subcommand: setup, start, stop, or status",
+        ));
+    };
+    let tail = &args[1..];
+    match sub {
+        "setup" => parse_wda_setup(tail).map(WdaAction::Setup),
+        "start" => parse_wda_start(tail).map(WdaAction::Start),
+        "stop" => parse_wda_stop(tail).map(WdaAction::Stop),
+        "status" => parse_wda_status(tail).map(WdaAction::Status),
+        "__serve" => parse_wda_serve(tail).map(WdaAction::Serve),
+        other if other.starts_with('-') => Err(CliError::bad_request(
+            "bad_request",
+            "wda requires a subcommand before flags: setup, start, stop, or status",
+        )),
+        other => Err(CliError::bad_request(
+            "bad_request",
+            format!("unknown wda subcommand \"{other}\": expected setup, start, stop, or status"),
+        )),
+    }
+}
+
+fn parse_wda_setup(args: &[String]) -> Result<WdaSetupSpec, CliError> {
+    let mut simulator = false;
+    let mut team: Option<String> = None;
+    let mut bundle_prefix: Option<String> = None;
+    let mut wda_source: Option<String> = None;
+    let mut rebuild = false;
+    let mut timeout_s: Option<u64> = None;
+    let mut idx = 0usize;
+
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "--simulator" {
+            simulator = true;
+            idx += 1;
+        } else if arg == "--rebuild" {
+            rebuild = true;
+            idx += 1;
+        } else if arg == "--team" || arg.starts_with("--team=") {
+            let val = take_opt_value(args, &mut idx, "--team")?;
+            let valid = crate::wda::validate_team_id(&val)?;
+            set_unique(&mut team, valid, "--team")?;
+        } else if arg == "--bundle-prefix" || arg.starts_with("--bundle-prefix=") {
+            let val = take_opt_value(args, &mut idx, "--bundle-prefix")?;
+            let valid = crate::wda::validate_bundle_prefix(&val)?;
+            set_unique(&mut bundle_prefix, valid, "--bundle-prefix")?;
+        } else if arg == "--wda-source" || arg.starts_with("--wda-source=") {
+            let val = take_opt_value(args, &mut idx, "--wda-source")?;
+            set_unique(&mut wda_source, val, "--wda-source")?;
+        } else if arg == "--timeout-s" || arg.starts_with("--timeout-s=") {
+            if timeout_s.is_some() {
+                return Err(CliError::bad_request(
+                    "bad_request",
+                    "--timeout-s is given more than once",
+                ));
+            }
+            let val = take_opt_value(args, &mut idx, "--timeout-s")?;
+            timeout_s = Some(parse_wda_timeout_flag(&val)?);
+        } else if arg.starts_with('-') {
+            return Err(CliError::bad_request(
+                "unsupported_option",
+                format!("unknown option \"{arg}\" for wda setup"),
+            ));
+        } else {
+            return Err(CliError::bad_request(
+                "bad_request",
+                format!("unexpected positional argument \"{arg}\" for wda setup"),
+            ));
+        }
+    }
+
+    Ok(WdaSetupSpec {
+        simulator,
+        team,
+        bundle_prefix: bundle_prefix
+            .unwrap_or_else(|| crate::wda::DEFAULT_WDA_BUNDLE_PREFIX.to_string()),
+        wda_source,
+        rebuild,
+        timeout_s: timeout_s.unwrap_or(crate::wda::DEFAULT_WDA_TIMEOUT_S),
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+fn parse_wda_start(args: &[String]) -> Result<WdaStartSpec, CliError> {
+    let mut port: Option<u16> = None;
+    let mut simulator = false;
+    let mut team: Option<String> = None;
+    let mut bundle_prefix: Option<String> = None;
+    let mut wda_source: Option<String> = None;
+    let mut rebuild = false;
+    let mut foreground = false;
+    let mut timeout_s: Option<u64> = None;
+    let mut idx = 0usize;
+
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "--port" || arg.starts_with("--port=") {
+            if port.is_some() {
+                return Err(CliError::bad_request(
+                    "bad_request",
+                    "--port is given more than once",
+                ));
+            }
+            let val = take_opt_value(args, &mut idx, "--port")?;
+            port = Some(parse_wda_port_flag(&val, "--port")?);
+        } else if arg == "--simulator" {
+            simulator = true;
+            idx += 1;
+        } else if arg == "--rebuild" {
+            rebuild = true;
+            idx += 1;
+        } else if arg == "--foreground" {
+            foreground = true;
+            idx += 1;
+        } else if arg == "--team" || arg.starts_with("--team=") {
+            let val = take_opt_value(args, &mut idx, "--team")?;
+            let valid = crate::wda::validate_team_id(&val)?;
+            set_unique(&mut team, valid, "--team")?;
+        } else if arg == "--bundle-prefix" || arg.starts_with("--bundle-prefix=") {
+            let val = take_opt_value(args, &mut idx, "--bundle-prefix")?;
+            let valid = crate::wda::validate_bundle_prefix(&val)?;
+            set_unique(&mut bundle_prefix, valid, "--bundle-prefix")?;
+        } else if arg == "--wda-source" || arg.starts_with("--wda-source=") {
+            let val = take_opt_value(args, &mut idx, "--wda-source")?;
+            set_unique(&mut wda_source, val, "--wda-source")?;
+        } else if arg == "--timeout-s" || arg.starts_with("--timeout-s=") {
+            if timeout_s.is_some() {
+                return Err(CliError::bad_request(
+                    "bad_request",
+                    "--timeout-s is given more than once",
+                ));
+            }
+            let val = take_opt_value(args, &mut idx, "--timeout-s")?;
+            timeout_s = Some(parse_wda_timeout_flag(&val)?);
+        } else if arg.starts_with('-') {
+            return Err(CliError::bad_request(
+                "unsupported_option",
+                format!("unknown option \"{arg}\" for wda start"),
+            ));
+        } else {
+            return Err(CliError::bad_request(
+                "bad_request",
+                format!("unexpected positional argument \"{arg}\" for wda start"),
+            ));
+        }
+    }
+
+    Ok(WdaStartSpec {
+        port: port.unwrap_or(crate::wda::DEFAULT_WDA_PORT),
+        simulator,
+        team,
+        bundle_prefix: bundle_prefix
+            .unwrap_or_else(|| crate::wda::DEFAULT_WDA_BUNDLE_PREFIX.to_string()),
+        wda_source,
+        rebuild,
+        foreground,
+        timeout_s: timeout_s.unwrap_or(crate::wda::DEFAULT_WDA_TIMEOUT_S),
+    })
+}
+
+fn parse_wda_stop(args: &[String]) -> Result<WdaStopSpec, CliError> {
+    let mut port: Option<u16> = None;
+    let mut timeout_s: Option<u64> = None;
+    let mut idx = 0usize;
+
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "--port" || arg.starts_with("--port=") {
+            if port.is_some() {
+                return Err(CliError::bad_request(
+                    "bad_request",
+                    "--port is given more than once",
+                ));
+            }
+            let val = take_opt_value(args, &mut idx, "--port")?;
+            port = Some(parse_wda_port_flag(&val, "--port")?);
+        } else if arg == "--timeout-s" || arg.starts_with("--timeout-s=") {
+            if timeout_s.is_some() {
+                return Err(CliError::bad_request(
+                    "bad_request",
+                    "--timeout-s is given more than once",
+                ));
+            }
+            let val = take_opt_value(args, &mut idx, "--timeout-s")?;
+            timeout_s = Some(parse_wda_timeout_flag(&val)?);
+        } else if arg.starts_with('-') {
+            return Err(CliError::bad_request(
+                "unsupported_option",
+                format!("unknown option \"{arg}\" for wda stop"),
+            ));
+        } else {
+            return Err(CliError::bad_request(
+                "bad_request",
+                format!("unexpected positional argument \"{arg}\" for wda stop"),
+            ));
+        }
+    }
+
+    Ok(WdaStopSpec {
+        port: port.unwrap_or(crate::wda::DEFAULT_WDA_PORT),
+        timeout_s: timeout_s.unwrap_or(crate::wda::DEFAULT_WDA_TIMEOUT_S),
+    })
+}
+
+fn parse_wda_status(args: &[String]) -> Result<WdaStatusSpec, CliError> {
+    let mut port: Option<u16> = None;
+    let mut idx = 0usize;
+
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "--port" || arg.starts_with("--port=") {
+            if port.is_some() {
+                return Err(CliError::bad_request(
+                    "bad_request",
+                    "--port is given more than once",
+                ));
+            }
+            let val = take_opt_value(args, &mut idx, "--port")?;
+            port = Some(parse_wda_port_flag(&val, "--port")?);
+        } else if arg.starts_with('-') {
+            return Err(CliError::bad_request(
+                "unsupported_option",
+                format!("unknown option \"{arg}\" for wda status"),
+            ));
+        } else {
+            return Err(CliError::bad_request(
+                "bad_request",
+                format!("unexpected positional argument \"{arg}\" for wda status"),
+            ));
+        }
+    }
+
+    Ok(WdaStatusSpec {
+        port: port.unwrap_or(crate::wda::DEFAULT_WDA_PORT),
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+fn parse_wda_serve(args: &[String]) -> Result<WdaServeSpec, CliError> {
+    let mut port: Option<u16> = None;
+    let mut remote_port: Option<u16> = None;
+    let mut simulator = false;
+    let mut team: Option<String> = None;
+    let mut bundle_prefix: Option<String> = None;
+    let mut wda_source: Option<String> = None;
+    let mut derived_data: Option<String> = None;
+    let mut instance_id: Option<String> = None;
+    let mut log_path: Option<String> = None;
+    let mut timeout_s: Option<u64> = None;
+    let mut idx = 0usize;
+
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "--port" || arg.starts_with("--port=") {
+            if port.is_some() {
+                return Err(CliError::bad_request(
+                    "bad_request",
+                    "--port is given more than once",
+                ));
+            }
+            let val = take_opt_value(args, &mut idx, "--port")?;
+            port = Some(parse_wda_port_flag(&val, "--port")?);
+        } else if arg == "--remote-port" || arg.starts_with("--remote-port=") {
+            if remote_port.is_some() {
+                return Err(CliError::bad_request(
+                    "bad_request",
+                    "--remote-port is given more than once",
+                ));
+            }
+            let val = take_opt_value(args, &mut idx, "--remote-port")?;
+            remote_port = Some(parse_wda_port_flag(&val, "--remote-port")?);
+        } else if arg == "--simulator" {
+            simulator = true;
+            idx += 1;
+        } else if arg == "--team" || arg.starts_with("--team=") {
+            let val = take_opt_value(args, &mut idx, "--team")?;
+            let valid = crate::wda::validate_team_id(&val)?;
+            set_unique(&mut team, valid, "--team")?;
+        } else if arg == "--bundle-prefix" || arg.starts_with("--bundle-prefix=") {
+            let val = take_opt_value(args, &mut idx, "--bundle-prefix")?;
+            let valid = crate::wda::validate_bundle_prefix(&val)?;
+            set_unique(&mut bundle_prefix, valid, "--bundle-prefix")?;
+        } else if arg == "--wda-source" || arg.starts_with("--wda-source=") {
+            let val = take_opt_value(args, &mut idx, "--wda-source")?;
+            set_unique(&mut wda_source, val, "--wda-source")?;
+        } else if arg == "--derived-data" || arg.starts_with("--derived-data=") {
+            let val = take_opt_value(args, &mut idx, "--derived-data")?;
+            set_unique(&mut derived_data, val, "--derived-data")?;
+        } else if arg == "--instance-id" || arg.starts_with("--instance-id=") {
+            let val = take_opt_value(args, &mut idx, "--instance-id")?;
+            let valid = crate::wda::validate_instance_id(&val)?;
+            set_unique(&mut instance_id, valid, "--instance-id")?;
+        } else if arg == "--log-path" || arg.starts_with("--log-path=") {
+            let val = take_opt_value(args, &mut idx, "--log-path")?;
+            set_unique(&mut log_path, val, "--log-path")?;
+        } else if arg == "--timeout-s" || arg.starts_with("--timeout-s=") {
+            if timeout_s.is_some() {
+                return Err(CliError::bad_request(
+                    "bad_request",
+                    "--timeout-s is given more than once",
+                ));
+            }
+            let val = take_opt_value(args, &mut idx, "--timeout-s")?;
+            timeout_s = Some(parse_wda_timeout_flag(&val)?);
+        } else if arg.starts_with('-') {
+            return Err(CliError::bad_request(
+                "unsupported_option",
+                format!("unknown option \"{arg}\" for wda __serve"),
+            ));
+        } else {
+            return Err(CliError::bad_request(
+                "bad_request",
+                format!("unexpected positional argument \"{arg}\" for wda __serve"),
+            ));
+        }
+    }
+
+    let resolved_port = port.unwrap_or(crate::wda::DEFAULT_WDA_PORT);
+    let resolved_remote = remote_port.unwrap_or(if simulator {
+        resolved_port
+    } else {
+        crate::wda::DEFAULT_WDA_REMOTE_PORT
+    });
+    let wda_source = wda_source.ok_or_else(|| {
+        CliError::bad_request("bad_request", "wda __serve requires --wda-source <dir>")
+    })?;
+    let derived_data = derived_data.ok_or_else(|| {
+        CliError::bad_request("bad_request", "wda __serve requires --derived-data <dir>")
+    })?;
+    let instance_id = instance_id.ok_or_else(|| {
+        CliError::bad_request("bad_request", "wda __serve requires --instance-id <id>")
+    })?;
+
+    Ok(WdaServeSpec {
+        port: resolved_port,
+        remote_port: resolved_remote,
+        simulator,
+        team,
+        bundle_prefix: bundle_prefix
+            .unwrap_or_else(|| crate::wda::DEFAULT_WDA_BUNDLE_PREFIX.to_string()),
+        wda_source,
+        derived_data,
+        instance_id,
+        log_path,
+        timeout_s: timeout_s.unwrap_or(crate::wda::DEFAULT_WDA_TIMEOUT_S),
     })
 }
 

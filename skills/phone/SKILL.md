@@ -15,20 +15,20 @@ Install globally with npm (primary):
 npm install -g phone-cli
 ```
 
-You can also run it without a global install via `npx -y phone-cli`. The installed command is `phone` (alias `phone-cli`). Prebuilt `v0.4.0` binaries ship for macOS (`arm64`, `x64`) and Linux (`x64`); build from source with Rust on Windows and Linux (`arm64`). Platform details are in `https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/install.md`.
+You can also run it without a global install via `npx -y phone-cli`. The installed command is `phone` (alias `phone-cli`). Prebuilt `v0.5.0` binaries ship for macOS (`arm64`, `x64`) and Linux (`x64`); build from source with Rust on Windows and Linux (`arm64`). Platform details are in `https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/install.md`.
 
 If `phone` is not installed or no phone is connected yet, read `https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/onboarding.md`. If setup or `phone doctor` fails, read `https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/install.md`. For agent-specific MCP setup snippets, read `https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/setup-prompt.md`.
 
-## Included in v0.4.0
+## Included in v0.5.0
 
-`phone-cli` `v0.4.0` on npm and `github.com/lusor-ai/phone-cli` ships all 19 flat CLI commands (`devices`, `doctor`, `snapshot`/`tree`, `read`, `tap`, `type`, `swipe`, `scroll`, `press`, `open`, `screenshot`, `browser`/`cdp`, `map`, `walk`, `live`, `record`, `watch`, `skill`, `mcp`), `--format <compact|markdown|json>` (alias `md`), all 4 embedded skill files (`SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`), and all 16 MCP tool names (15 listed in `tools/list` plus the backwards-compatible `phone_cdp` alias).
+`phone-cli` `v0.5.0` on npm and `github.com/lusor-ai/phone-cli` ships all 20 flat CLI commands (`devices`, `doctor`, `wda`, `snapshot`/`tree`, `read`, `tap`, `type`, `swipe`, `scroll`, `press`, `open`, `screenshot`, `browser`/`cdp`, `map`, `walk`, `live`, `record`, `watch`, `skill`, `mcp`), real iPhone/Android names with `phone devices rename` and `phone devices wifi`, smart ready-device auto-selection, combined `phone snapshot --screenshot` / `phone read --screenshot` (plus MCP `screenshot: true` image blocks), `--format <compact|markdown|json>` (alias `md`), all 4 embedded skill files (`SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`), and all 16 MCP tool names (15 listed in `tools/list` plus the backwards-compatible `phone_cdp` alias).
 
 ## Connection paths
 
 `phone` works across local and cloud setups:
 
-- **iPhone (iOS 27+, zero Xcode, zero WebDriverAgent).** Built directly into the single `phone` binary. Connects over USB, Wi-Fi, or Tailscale on macOS, Linux, and Windows using the native iOS 27 accessibility tree and HID input (with optional `PHONE_IOS_DRIVER_BIN` override).
-- **iPhone (WebDriverAgent or Simulator).** Works out of the box with `--wda-url <url>` for WebDriverAgent over an isolated tunnel, `iproxy`, or iOS Simulator.
+- **iPhone (iOS 27+, zero Xcode, zero WebDriverAgent).** Built directly into the single `phone` binary. Connects over USB, Wi-Fi, or Tailscale on macOS, Linux, and Windows using the native iOS 27 accessibility tree and HID input (with optional `PHONE_IOS_DRIVER_BIN` override). Paired USB iPhones automatically enable Wi-Fi lockdown access (or run `phone devices wifi [id-or-name]`) so unplugging USB keeps the phone reachable over Wi-Fi without Finder.
+- **iPhone (pre-iOS 27 or Simulator via Xcode WDA).** On macOS with Xcode, run `phone wda setup` and `phone wda start` (or `phone wda start --simulator`) to build, launch, and forward WebDriverAgent automatically with zero `iproxy` dependency. `--wda-url <url>` also works for any external WebDriverAgent endpoint over an isolated tunnel, `iproxy`, or iOS Simulator.
 - **Android.** Connects over USB `adb`, Wireless Debugging (`adb pair` and `adb connect` over Wi-Fi), or an Android Emulator.
 - **Lusor Cloud Phone.** Add `--cloud` with `LUSOR_API_KEY` set in the environment to run device commands on hosted Lusor Cloud iPhones and Cloud Androids. In `--cloud` mode, `phone --cloud browser ws` (or `phone --cloud cdp ws`) supports only `ws` with `--device <id>` (returning the Cloud Android CDP WebSocket URL); `tabs`, `eval`, `url`, `call`, `map record`, `walk`, `live`, `record`, and `watch` are local-only.
 
@@ -36,7 +36,7 @@ If `phone` is not installed or no phone is connected yet, read `https://github.c
 
 Every command accepts these flags:
 
-- `--device <id>`, `-d <id>`: Target a specific phone when more than one is attached.
+- `--device <id-or-name>`, `-d <id-or-name>`: Target a specific phone by device ID, custom alias (from `phone devices rename`), or real display name. When omitted, `phone` automatically selects the sole ready local phone even if an unsupported or offline phone is also visible.
 - `--platform <ios|android>`: Disambiguate platform selection (also accepts `iphone`).
 - `--wda-url <url>`: Connect to a WebDriverAgent endpoint over an isolated tunnel, `iproxy`, or iOS Simulator (fallback for older iOS versions or Simulators).
 - `--cloud`: Run the command against Lusor Cloud Phones instead of a local device.
@@ -60,18 +60,28 @@ Prefer `phone snapshot`, `phone read`, and `phone browser` over `phone screensho
 ## Command reference
 
 ```bash
-# Discover devices and check environment health
+# Discover devices, rename aliases, enable iPhone Wi-Fi, check health, or run macOS Xcode WDA
 phone devices
+phone devices rename <id-or-name> work
+phone devices rename <id-or-name> --clear
+phone devices wifi [id-or-name]
 phone doctor [ios|android|cloud]
+phone wda setup [--simulator]
+phone wda start [--simulator] [--port 8100]
+phone wda status
+phone wda stop
 
-# Read the current UI tree with monotonic seq and e0..eN refs (-i for interactive elements only)
+# Read the current UI tree with monotonic seq and e0..eN refs (-i for interactive elements only; optional --screenshot)
 phone snapshot
 phone snapshot -i
+phone snapshot -i --screenshot ./screen.png
+phone snapshot -i --screenshot --base64 --json
 phone tree
 
-# Read the active screen as Markdown by default
+# Read the active screen as Markdown by default (optional --screenshot)
 phone read
 phone read -i
+phone read -i --screenshot ./screen.png
 phone read --format compact
 
 # Tap by snapshot ref, coordinates, or 0-based declarative selector

@@ -24,9 +24,9 @@ Global installation registers both `phone` and `phone-cli` as entry points to th
 
 ### Prebuilt binaries vs source builds
 
-Published npm `v0.1.0` ships prebuilt binaries for a subset of desktop targets. Check your OS and architecture below:
+`phone-cli` `v0.4.0` on npm ships prebuilt binaries for macOS (`arm64`, `x64`) and Linux (`x64`). Linux (`arm64`) and Windows require building from source with Rust. Check your OS and architecture below:
 
-| Platform | Architecture | Install method in npm `v0.1.0` |
+| Platform | Architecture | Install method in npm `v0.4.0` |
 | --- | --- | --- |
 | macOS | `arm64` (Apple Silicon) | Prebuilt binary via `npm install -g phone-cli` or `npx -y phone-cli` |
 | macOS | `x64` (Intel) | Prebuilt binary via `npm install -g phone-cli` or `npx -y phone-cli` |
@@ -49,7 +49,7 @@ You can scope diagnostics to a single platform with `phone doctor ios`, `phone d
 
 ## Run your first action loop
 
-Every command prints compact text by default to keep agent context small. Pass `--json` when a script needs structured JSON output.
+Most commands print compact text by default to keep agent context small (`phone read` defaults to Markdown output instead). Pass `--format <compact|markdown|json>` (alias `md`) or `--json` when a script needs Markdown or structured JSON output.
 
 ### 1. Open an app or URL
 

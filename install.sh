@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-VERSION="${PHONE_CLI_VERSION:-0.4.0}"
+VERSION="${PHONE_CLI_VERSION:-0.5.0}"
 INSTALL_DIR="${PHONE_CLI_INSTALL_DIR:-$HOME/.local/bin}"
 BASE_URL="${PHONE_CLI_BASE_URL:-https://github.com/lusor-ai/phone-cli/releases/download}"
 

@@ -17,10 +17,17 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::backend::{
-    finalize_screenshot_output, format_devices_compact, is_url_target, scroll_points_for_direction,
-    swipe_points_for_direction, UnifiedDevice,
+    attach_device_aliases, attach_snapshot_screenshot, finalize_screenshot_output,
+    format_devices_compact, is_url_target, scroll_points_for_direction, swipe_points_for_direction,
+    UnifiedDevice,
 };
-use crate::cli::{CdpAction, Direction, GlobalOptions, OutputFormat, SwipeSpec, TapSpec, TypeSpec};
+use crate::cli::{
+    CdpAction, Direction, GlobalOptions, OutputFormat, SnapshotScreenshotSpec, SwipeSpec, TapSpec,
+    TypeSpec,
+};
+use crate::device_aliases::{
+    load_default_device_registry_best_effort, resolve_device_query, DeviceLookup, ResolvableDevice,
+};
 use crate::output::{
     decode_base64, format_snapshot_compact, format_snapshot_markdown, snapshot_to_json, CliError,
     CommandOutput,
@@ -237,13 +244,18 @@ pub fn fetch_cloud_devices(cfg: &CloudConfig) -> Result<Vec<UnifiedDevice>, CliE
             } else {
                 "offline".to_string()
             };
+            let ready = d.connected && d.paused != Some(true);
             UnifiedDevice {
                 id: d.id,
                 platform,
                 state,
                 transport: d.tier.or_else(|| Some("cloud".to_string())),
+                name: d.name.clone(),
+                alias: None,
                 model: d.name,
+                ios_version: None,
                 driver: "cloud".to_string(),
+                ready,
                 recovery_hint: None,
             }
         })
@@ -266,6 +278,8 @@ pub fn run_cloud_devices(global: &GlobalOptions) -> Result<CommandOutput, CliErr
         };
         devices.retain(|d| d.platform == want);
     }
+    let registry = load_default_device_registry_best_effort();
+    attach_device_aliases(&mut devices, &registry);
     let text = format_devices_compact(&devices);
     Ok(CommandOutput::ok(
         text,
@@ -274,6 +288,21 @@ pub fn run_cloud_devices(global: &GlobalOptions) -> Result<CommandOutput, CliErr
             "devices": devices
         }),
     ))
+}
+
+fn resolve_cloud_device_target(cfg: &CloudConfig, query: &str) -> Result<String, CliError> {
+    let registry = load_default_device_registry_best_effort();
+    if let Ok(devices) = fetch_cloud_devices(cfg) {
+        let resolvable: Vec<ResolvableDevice> =
+            devices.iter().map(UnifiedDevice::to_resolvable).collect();
+        return match resolve_device_query(query, &resolvable, &registry)? {
+            DeviceLookup::MatchedLive(id) | DeviceLookup::MatchedStoredAlias { id, .. } => Ok(id),
+            DeviceLookup::NotFound => Ok(query.trim().to_string()),
+        };
+    }
+    Ok(registry
+        .resolve_alias(query)
+        .map_or_else(|| query.trim().to_string(), |entry| entry.id.clone()))
 }
 
 /// Builds a `/v1/interact` `direct` action payload for a `tap` command.
@@ -452,7 +481,11 @@ fn dispatch_cloud_direct(
     direct: Value,
 ) -> Result<(CloudInteractStatus, PersistedSession), CliError> {
     let cfg = resolve_cloud_config()?;
-    let device_key = global.device.as_deref().unwrap_or("default");
+    let resolved_device = match global.device.as_deref() {
+        Some(raw) => Some(resolve_cloud_device_target(&cfg, raw)?),
+        None => None,
+    };
+    let device_key = resolved_device.as_deref().unwrap_or("default");
     let platform = global.platform.unwrap_or(Platform::Android);
     let session_key = global
         .session
@@ -474,7 +507,7 @@ fn dispatch_cloud_direct(
         },
     };
 
-    let status = send_and_poll_interact(&cfg, global.device.as_deref(), &mut session, direct)?;
+    let status = send_and_poll_interact(&cfg, resolved_device.as_deref(), &mut session, direct)?;
 
     if let Some(out) = &status.output {
         if let Some(screen) = parse_cloud_snapshot_output(out) {
@@ -606,28 +639,43 @@ fn send_and_poll_interact(
     }
 }
 
-/// Runs `phone --cloud snapshot` honoring `--format`.
+/// Runs `phone --cloud snapshot` honoring `--format` and optional `--screenshot`.
 ///
 /// # Errors
 ///
-/// Returns [`CliError`] on auth or Cloud API failure.
+/// Returns [`CliError`] on auth, Cloud API, or screenshot failure.
 pub fn run_cloud_snapshot(
     global: &GlobalOptions,
     interactive: bool,
+    screenshot: Option<&SnapshotScreenshotSpec>,
 ) -> Result<CommandOutput, CliError> {
-    run_cloud_snapshot_with_format(global, interactive, global.output_format(), false)
+    run_cloud_snapshot_with_format(
+        global,
+        interactive,
+        global.output_format(),
+        false,
+        screenshot,
+    )
 }
 
-/// Runs `phone --cloud read` (Markdown by default unless overridden by `--format`/`--json`).
+/// Runs `phone --cloud read` (Markdown by default unless overridden by `--format`/`--json`),
+/// with optional simultaneous `--screenshot`.
 ///
 /// # Errors
 ///
-/// Returns [`CliError`] on auth or Cloud API failure.
+/// Returns [`CliError`] on auth, Cloud API, or screenshot failure.
 pub fn run_cloud_read(
     global: &GlobalOptions,
     interactive: bool,
+    screenshot: Option<&SnapshotScreenshotSpec>,
 ) -> Result<CommandOutput, CliError> {
-    run_cloud_snapshot_with_format(global, interactive, global.read_output_format(), true)
+    run_cloud_snapshot_with_format(
+        global,
+        interactive,
+        global.read_output_format(),
+        true,
+        screenshot,
+    )
 }
 
 fn run_cloud_snapshot_with_format(
@@ -635,9 +683,10 @@ fn run_cloud_snapshot_with_format(
     interactive: bool,
     format: OutputFormat,
     include_markdown_field: bool,
+    screenshot: Option<&SnapshotScreenshotSpec>,
 ) -> Result<CommandOutput, CliError> {
     let (status, session) = dispatch_cloud_direct(global, json!({ "type": "state" }))?;
-    if let Some(screen) = session.snapshot {
+    let mut output = if let Some(screen) = session.snapshot {
         let text = match format {
             OutputFormat::Markdown => format_snapshot_markdown(&screen, interactive),
             OutputFormat::Compact | OutputFormat::Json => {
@@ -659,13 +708,21 @@ fn run_cloud_snapshot_with_format(
                 map.insert("taskId".to_string(), json!(id));
             }
         }
-        return Ok(CommandOutput::ok(text, payload));
+        CommandOutput::ok(text, payload)
+    } else {
+        let raw_out = status.output.unwrap_or_default();
+        CommandOutput::ok(
+            raw_out.clone(),
+            json!({ "mode": "cloud", "output": raw_out, "taskId": session.cloud_task_id }),
+        )
+    };
+
+    if let Some(shot_spec) = screenshot {
+        let png_bytes = fetch_cloud_screenshot_png(global)?;
+        attach_snapshot_screenshot(&mut output, session.seq, &png_bytes, shot_spec)?;
     }
-    let raw_out = status.output.unwrap_or_default();
-    Ok(CommandOutput::ok(
-        raw_out.clone(),
-        json!({ "mode": "cloud", "output": raw_out, "taskId": session.cloud_task_id }),
-    ))
+
+    Ok(output)
 }
 
 /// Runs `phone --cloud tap`.
@@ -833,16 +890,7 @@ pub fn run_cloud_open(global: &GlobalOptions, target: &str) -> Result<CommandOut
     ))
 }
 
-/// Runs `phone --cloud screenshot`.
-///
-/// # Errors
-///
-/// Returns [`CliError`] on auth, Cloud API, or download failure.
-pub fn run_cloud_screenshot(
-    global: &GlobalOptions,
-    path: Option<&str>,
-    base64_flag: bool,
-) -> Result<CommandOutput, CliError> {
+fn fetch_cloud_screenshot_png(global: &GlobalOptions) -> Result<Vec<u8>, CliError> {
     let (status, _) = dispatch_cloud_direct(global, json!({ "type": "screenshot" }))?;
     let raw_out = status.output.unwrap_or_default();
     let parsed: Value = serde_json::from_str(&raw_out).unwrap_or(Value::String(raw_out));
@@ -858,8 +906,8 @@ pub fn run_cloud_screenshot(
             )
         })?;
 
-    let png_bytes = if let Some(b64) = screenshot_val.strip_prefix("data:image/png;base64,") {
-        decode_base64(b64).map_err(|e| CliError::runtime("screenshot_error", e))?
+    if let Some(b64) = screenshot_val.strip_prefix("data:image/png;base64,") {
+        decode_base64(b64).map_err(|e| CliError::runtime("screenshot_error", e))
     } else if screenshot_val.starts_with("https://") || screenshot_val.starts_with("http://") {
         let mut resp = cloud_agent()
             .get(screenshot_val)
@@ -867,11 +915,23 @@ pub fn run_cloud_screenshot(
             .map_err(|e| CliError::runtime("screenshot_error", format!("download failed: {e}")))?;
         resp.body_mut()
             .read_to_vec()
-            .map_err(|e| CliError::runtime("screenshot_error", format!("read failed: {e}")))?
+            .map_err(|e| CliError::runtime("screenshot_error", format!("read failed: {e}")))
     } else {
-        decode_base64(screenshot_val).map_err(|e| CliError::runtime("screenshot_error", e))?
-    };
+        decode_base64(screenshot_val).map_err(|e| CliError::runtime("screenshot_error", e))
+    }
+}
 
+/// Runs `phone --cloud screenshot`.
+///
+/// # Errors
+///
+/// Returns [`CliError`] on auth, Cloud API, or download failure.
+pub fn run_cloud_screenshot(
+    global: &GlobalOptions,
+    path: Option<&str>,
+    base64_flag: bool,
+) -> Result<CommandOutput, CliError> {
+    let png_bytes = fetch_cloud_screenshot_png(global)?;
     finalize_screenshot_output(&png_bytes, path, base64_flag)
 }
 
@@ -901,19 +961,20 @@ pub fn run_cloud_cdp(
     action: &CdpAction,
 ) -> Result<CommandOutput, CliError> {
     let cfg = resolve_cloud_config()?;
-    let device_id = global.device.as_deref().ok_or_else(|| {
+    let raw_device = global.device.as_deref().ok_or_else(|| {
         CliError::bad_request(
             "device_required",
             "pass --device <cloud-device-id> for `phone --cloud browser`",
         )
     })?;
+    let device_id = resolve_cloud_device_target(&cfg, raw_device)?;
     let explicit_env = std::env::var("LUSOR_API_URL")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let ws_url = build_cloud_browser_ws_url(
         explicit_env.as_deref().map(|_| cfg.api_url.as_str()),
-        device_id,
+        &device_id,
     );
 
     match action {

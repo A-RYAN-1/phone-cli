@@ -17,8 +17,8 @@ Native iOS 27+ accessibility tree reading and HID touch and keyboard input are c
 
 ### Host prerequisites
 
-- **macOS.** No extra system service is required. Prebuilt npm `v0.1.0` binaries ship for Apple Silicon (`arm64`) and Intel (`x64`).
-- **Linux.** Install and start `usbmuxd` for USB discovery and initial pairing. Wi-Fi and Tailscale work over standard network access once paired. Prebuilt npm `v0.1.0` binaries ship for `x64`; build from source with Rust on `arm64`.
+- **macOS.** No extra system service is required. Prebuilt npm `v0.4.0` binaries ship for Apple Silicon (`arm64`) and Intel (`x64`).
+- **Linux.** Install and start `usbmuxd` for USB discovery and initial pairing. Wi-Fi and Tailscale work over standard network access once paired. Prebuilt npm `v0.4.0` binaries ship for `x64`; build from source with Rust on `arm64`.
 
 ```bash
 # Debian or Ubuntu
@@ -67,7 +67,7 @@ phone tap e3 --seq 1 --wda-url http://127.0.0.1:8100
 ```
 
 <Note>
-  In published `v0.1.0`, `phone cdp` inspects Android Chrome and WebViews. Built-in iOS 27+ Safari and WebView inspection via `phone browser` (with `phone cdp` as an alias) is an upcoming `v0.2.0` feature not yet published to npm or the public repository, and it is not available through `--wda-url`.
+  Built-in iOS 27+ Safari and WebView inspection works via `phone browser` (with `phone cdp` kept as an alias) over the zero-Xcode driver. WebDriverAgent (`--wda-url`) does not expose WebInspector.
 </Note>
 
 ## Troubleshooting iOS

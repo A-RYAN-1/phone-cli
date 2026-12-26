@@ -1,32 +1,33 @@
 ---
 title: "Command reference"
-description: "Complete CLI reference for phone-cli global options, all 19 commands, selectors, key names, and version differences across published v0.1.0 and upcoming v0.1.1, v0.2.0, v0.3.0, and v0.4.0 releases."
+description: "Complete CLI reference for phone-cli v0.4.0 covering global options, all 19 flat commands, output formats, selectors, and key names."
 ---
 
 Every command can be invoked as `phone` or `phone-cli`. Global options are accepted anywhere on the command line, before or after the command name.
 
-## Release availability
+## Included in `v0.4.0`
 
-Published npm `v0.1.0` and the public `github.com/lusor-ai/phone-cli` repository ship the core control verbs, `phone cdp`, `phone skill`, and `phone mcp` (11 tools). Features labeled upcoming below are not yet published to npm or `github.com/lusor-ai/phone-cli`:
+`phone-cli` `v0.4.0` on npm and [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) ships all 19 flat CLI commands, `--format <compact|markdown|json>` (alias `md`), 4 embedded skill files (`SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`), and 15 MCP tools returned by `tools/list` (16 accepted tool names including the backward-compatible `phone_cdp` alias):
 
-- **Upcoming `v0.1.1`.** Embeds and installs all 4 skill docs (`SKILL.md`, `onboarding.md`, `install.md`, `setup-prompt.md`) during `phone skill install`.
-- **Upcoming `v0.2.0`.** Adds `phone read [-i]` for clean Markdown screen output by default, `--format <compact|markdown|json>` (alias `md`), `phone browser` as the primary browser inspection command (keeping `phone cdp` as an alias), `phone browser call <method> [params-json]`, and an iOS 27+ Safari and WebView loopback WebKit Inspector WebSocket bridge (`phone browser ws`, `--protocol <webkit|cdp>`, and `--cdp-compat`), plus MCP tools `phone_read` and `phone_browser`.
-- **Upcoming `v0.3.0`.** Adds `phone map <show|route|validate|sanitize|record>`, `phone walk`, `phone live`, and 3 read-only inline-map MCP tools (`phone_map_show`, `phone_map_route`, `phone_map_validate`).
-- **Upcoming `v0.4.0`.** Adds `phone record` for local session recording (timestamped `steps.json`, PNG keyframes, optional `recording.mp4`, `audio.wav`, `--sanitize`, and `replay.sh`) and `phone watch` for offline recording and video analysis (scene changes, pure-Rust stall and period 2 to 4 cycle loop detection, optional local `tesseract` OCR, optional local Whisper transcription, and opt-in BYOK vision OCR).
+- **Core control and screen reading.** `devices`, `doctor`, `snapshot`/`tree`, `read [-i]` (Markdown output by default), `tap`, `type`, `swipe`, `scroll`, `press`, `open`, and `screenshot`.
+- **Browser and WebView inspection.** `phone browser` (keeping `phone cdp` as an alias), `phone browser call <method> [params-json]`, and an iOS 27+ Safari and WebView loopback WebKit Inspector WebSocket bridge (`phone browser ws` with `--protocol <webkit|cdp>` and `--cdp-compat`).
+- **App maps, walking, and Live View.** `phone map <show|route|validate|sanitize|record>`, zero-LLM-key local BFS exploration with `phone walk`, and local loopback browser Live View with `phone live`.
+- **Recording and offline analysis.** `phone record` (timestamped `steps.json`, PNG keyframes, optional `recording.mp4`, `audio.wav`, `--sanitize`, and `replay.sh`) and `phone watch` (pure-Rust scene-change and stall or period 2 to 4 cycle loop detection, optional local `tesseract` OCR, optional local Whisper transcription, and opt-in BYOK vision OCR).
+- **Agent skills and MCP.** `phone skill [show|install]` and `phone mcp`.
 
 ## Global options
 
-| Option | Description | Available in |
-| --- | --- | --- |
-| `-d, --device <id>` | Target a specific Android serial, iOS UDID, or Lusor Cloud device ID. | `v0.1.0` |
-| `--platform <ios\|android>` | Restrict device selection to `ios` (also accepts `iphone`) or `android`. | `v0.1.0` |
-| `--wda-url <url>` | Connect to a WebDriverAgent endpoint over an isolated tunnel, USB `iproxy`, or iOS Simulator. | `v0.1.0` |
-| `--cloud` | Run the command against Lusor Cloud Phones using `LUSOR_API_KEY`. | `v0.1.0` |
-| `--session <name>`, `--id <name>` | Override the default per-device session stored in `~/.phone-cli/sessions/`. | `v0.1.0` |
-| `--format <compact\|markdown\|json>` | Select output format (`compact`, `markdown`, `md`, or `json`; `phone map show` also accepts `mermaid` in upcoming `v0.3.0`). Cannot be combined with `--json` unless `--format json` is passed. | Upcoming in `v0.2.0` |
-| `--json` | Emit structured JSON output on every command instead of compact text. | `v0.1.0` |
-| `-V, --version` | Print the CLI version. | `v0.1.0` |
-| `-h, --help` | Show root or command-specific usage help. | `v0.1.0` |
+| Option | Description |
+| --- | --- |
+| `-d, --device <id>` | Target a specific Android serial, iOS UDID, or Lusor Cloud device ID. |
+| `--platform <ios\|android>` | Restrict device selection to `ios` (also accepts `iphone`) or `android`. |
+| `--wda-url <url>` | Connect to a WebDriverAgent endpoint over an isolated tunnel, USB `iproxy`, or iOS Simulator. |
+| `--cloud` | Run the command against Lusor Cloud Phones using `LUSOR_API_KEY`. |
+| `--session <name>`, `--id <name>` | Override the default per-device session stored in `~/.phone-cli/sessions/`. |
+| `--format <compact\|markdown\|json>` | Select output format (`compact`, `markdown`, `md`, or `json`; `phone map show` also accepts `mermaid`). Cannot be combined with `--json` unless `--format json` is passed. |
+| `--json` | Emit structured JSON output on every command instead of compact text. |
+| `-V, --version` | Print the CLI version. |
+| `-h, --help` | Show root or command-specific usage help. |
 
 ## Device discovery and health
 
@@ -65,9 +66,9 @@ phone snapshot -i
 phone tree -i
 ```
 
-### `phone read` (upcoming in `v0.2.0`)
+### `phone read`
 
-Not yet published to npm or the public repository. Reads the active UI accessibility tree and formats it as clean Markdown by default. Pass `--format compact` or `--json` to override the output format.
+Reads the active UI accessibility tree and formats it as clean Markdown by default. Pass `--format compact` or `--json` to override the output format.
 
 - `-i`, `--interactive`: Filter output to interactive elements while keeping stamped refs intact.
 
@@ -199,23 +200,21 @@ phone open https://example.com
 
 ## Browser inspection
 
-### `phone browser` (upcoming in `v0.2.0`) and `phone cdp` (`v0.1.0`)
+### `phone browser` (alias `phone cdp`)
 
-Inspects mobile browser tabs and WebViews over Android Chrome DevTools Protocol (CDP), with built-in iOS 27+ WebKit Inspector support planned for `v0.2.0`. In published `v0.1.0`, use `phone cdp` for Android Chrome and WebViews. In the upcoming `v0.2.0` release (not yet published to npm or the public repository), `phone browser` becomes the primary command and `phone cdp` remains an alias.
+Inspects mobile browser tabs and WebViews over Android Chrome DevTools Protocol (CDP) and the built-in iOS 27+ WebKit Inspector bridge. `phone browser` is the primary command and `phone cdp` remains a full alias.
 
-| Subcommand | Available in | `--port <n>` | `--tab <id-or-index>` | `--protocol <webkit\|cdp>` / `--cdp-compat` | Notes |
-| --- | --- | --- | --- | --- | --- |
-| `tabs` | `v0.1.0` | Yes (`1` to `65535`) | No | No | Lists inspectable browser and WebView tabs. |
-| `ws` | `v0.1.0` (Android and `--cloud`); upcoming in `v0.2.0` (iOS 27+ bridge) | Yes (`1` to `65535`) | Yes | Yes (upcoming in `v0.2.0`) | Prints or serves a loopback WebSocket endpoint. Cannot combine `--protocol webkit` with `--cdp-compat`. |
-| `url [new-url]` | `v0.1.0` | Yes (`1` to `65535`) | Yes | No | Reads the active tab URL, or navigates when `new-url` is passed. |
-| `eval <js>` | `v0.1.0` | Yes (`1` to `65535`) | Yes | No | Evaluates a required JavaScript expression in the selected tab. |
-| `call <method> [params-json]` | Upcoming in `v0.2.0` | Yes (`1` to `65535`) | Yes | No | Calls a raw JSON-RPC method with an optional JSON object parameter (defaults to `{}`). |
+| Subcommand | `--port <n>` | `--tab <id-or-index>` | `--protocol <webkit\|cdp>` / `--cdp-compat` | Notes |
+| --- | --- | --- | --- | --- |
+| `tabs` | Yes (`1` to `65535`) | No | No | Lists inspectable browser and WebView tabs. |
+| `ws` | Yes (`1` to `65535`) | Yes | Yes | Prints or serves a loopback WebSocket endpoint (Android CDP, iOS 27+ WebKit Inspector bridge, or Cloud Android). Cannot combine `--protocol webkit` with `--cdp-compat`. |
+| `url [new-url]` | Yes (`1` to `65535`) | Yes | No | Reads the active tab URL, or navigates when `new-url` is passed. |
+| `eval <js>` | Yes (`1` to `65535`) | Yes | No | Evaluates a required JavaScript expression in the selected tab. |
+| `call <method> [params-json]` | Yes (`1` to `65535`) | Yes | No | Calls a raw JSON-RPC method with an optional JSON object parameter (defaults to `{}`). |
 
-In `--cloud` mode, only `phone --cloud --device <id> cdp ws` (or `phone --cloud --device <id> browser ws` in upcoming `v0.2.0`) is supported for Cloud Android. `tabs`, `url`, `eval`, and `call` are local-only. See [Browser and CDP](/commands/browser) for full examples.
+In `--cloud` mode, only `phone --cloud --device <id> browser ws` (or `phone --cloud --device <id> cdp ws`) is supported for Cloud Android. `tabs`, `url`, `eval`, and `call` are local-only. See [Browser and CDP](/commands/browser) for full examples.
 
-## App maps, local walking, and Live View (upcoming in `v0.3.0`)
-
-The commands in this section are planned for upcoming `v0.3.0` and are not yet published to npm or `github.com/lusor-ai/phone-cli`.
+## App maps, local walking, and Live View
 
 ### `phone map <show|route|validate|sanitize|record>`
 
@@ -277,9 +276,7 @@ phone live --read-only
 phone live --port 9234 --interval-ms 500 --open
 ```
 
-## Recording and offline analysis (upcoming in `v0.4.0`)
-
-The commands in this section are planned for upcoming `v0.4.0` and are not yet published to npm or `github.com/lusor-ai/phone-cli`.
+## Recording and offline analysis
 
 ### `phone record`
 
@@ -330,7 +327,7 @@ phone watch ./recording --ocr byok --byok-url https://your-endpoint.example/v1 -
 
 ### `phone skill [show|install]`
 
-Prints or installs the bundled `phone-cli` agent skill. Omitting the subcommand defaults to `show`.
+Prints or installs all 4 bundled `phone-cli` agent skill files (`SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`). Omitting the subcommand defaults to `show`.
 
 - `--agent <claude|codex|cursor|openclaw|hermes|pi>`: Select a coding agent destination (valid with `install` only). For Claude Code, always pass `--agent claude`. Omitting `--agent` writes `.agents/skills/phone/SKILL.md`, which Claude Code does not discover automatically.
 - `--scope <user|project>`: Install into your home directory (`user`, default) or current workspace (`project`).
@@ -345,7 +342,7 @@ phone skill install --target ./custom-skills
 
 ### `phone mcp`
 
-Starts the stdio JSON-RPC 2.0 MCP server. Accepts global device and `--cloud` options, and takes no positional arguments. Exposes 11 tools in published `v0.1.0`, expanding to 16 supported tool names across upcoming `v0.2.0` (`phone_read`, `phone_browser` with `phone_cdp` alias) and `v0.3.0` (inline-only `phone_map_show`, `phone_map_route`, `phone_map_validate`).
+Starts the stdio JSON-RPC 2.0 MCP server. Accepts global device and `--cloud` options, and takes no positional arguments. Exposes 15 tools returned by `tools/list` and accepts 16 tool names (including the backward-compatible `phone_cdp` alias for `phone_browser`): `phone_devices`, `phone_doctor`, `phone_snapshot`, `phone_read`, `phone_tap`, `phone_type`, `phone_swipe`, `phone_scroll`, `phone_press`, `phone_open`, `phone_screenshot`, `phone_browser` (plus `phone_cdp`), and inline-only `phone_map_show`, `phone_map_route`, and `phone_map_validate`.
 
 ```bash
 phone mcp

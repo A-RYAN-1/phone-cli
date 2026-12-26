@@ -39,12 +39,12 @@ phone --cloud --device "$DEVICE_ID" screenshot ./cloud-screen.png
 In `--cloud` mode, browser inspection supports only `ws` with `--device <id>` on Cloud Android:
 
 ```bash
-phone --cloud --device "$DEVICE_ID" cdp ws
-# Or in upcoming v0.2.0:
 phone --cloud --device "$DEVICE_ID" browser ws
+# Backward-compatible alias:
+phone --cloud --device "$DEVICE_ID" cdp ws
 ```
 
-The command returns the Cloud Android CDP WebSocket URL (`/v1/devices/<id>/browser/cdp`). Connect your CDP client with `Authorization: Bearer $LUSOR_API_KEY`. Local-only browser subcommands (`tabs`, `url`, `eval`, and `call`) are not available in `--cloud` mode.
+The command returns the Cloud Android CDP WebSocket URL (`/v1/devices/<id>/browser/cdp`). Connect your CDP client with `Authorization: Bearer $LUSOR_API_KEY`. Local-only browser subcommands (`tabs`, `url`, `eval`, and `call`) and local-only capture or analysis commands (`map record`, `walk`, `live`, `record`, and `watch`) are not available in `--cloud` mode. Use the hosted Cloud Live View in the Lusor dashboard for Cloud Phones.
 
 ## Cloud MCP server
 

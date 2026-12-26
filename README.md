@@ -17,12 +17,15 @@ phone snapshot
 
 You can also run without installing globally via `npx -y phone-cli devices`. Global installation provides both the `phone` binary and the `phone-cli` alias.
 
-In `v0.4.0`, prebuilt npm release binaries ship for macOS (`arm64`, `x64`) and Linux (`x64`). Windows and Linux (`arm64`) require building from source with Rust (`cd crates && cargo build --release -p phone-cli` from [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli)).
+In `v0.5.0`, prebuilt npm and GitHub Release binaries ship for macOS (`arm64`, `x64`) and Linux (`x64`). Windows and Linux (`arm64`) require building from source with Rust (`cd crates && cargo build --release -p phone-cli` from [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli)).
 
-## Included in v0.4.0
+## Included in v0.5.0
 
-`phone-cli` `v0.4.0` on npm and [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) ships all 19 flat CLI commands, `--format <compact|markdown|json>` (alias `md`), all 4 embedded skill files, and all 16 MCP tool names:
+`phone-cli` `v0.5.0` on npm and [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) ships all 20 flat CLI commands, `--format <compact|markdown|json>` (alias `md`), all 4 embedded skill files, and all 16 MCP tool names:
 
+- **Mac Xcode WDA auto-setup and launch (`v0.5.0`).** `phone wda <setup|start|stop|status>` builds, signs, launches, and forwards WebDriverAgent automatically on macOS for pre-iOS 27 iPhones (such as iOS 26) and booted iOS Simulators, using a pure-Rust in-process `usbmuxd` forwarder with zero `iproxy` dependency.
+- **Real device names, aliases, smart selection, and CLI iPhone Wi-Fi (`v0.5.0`).** `phone devices` displays real iPhone names + iOS versions and Android models; `phone devices rename <id-or-name> <alias>` (alias `name`, `--clear`, `unname`) saves custom aliases in `~/.phone-cli/devices.json` resolvable via `-d <name-or-alias>`; bare commands auto-select the sole ready phone; `phone devices wifi` (and best-effort auto-enable on paired USB iPhones) turns on iOS Wi-Fi lockdown access without Finder.
+- **Combined snapshot + screenshot (`v0.5.0`).** `phone snapshot --screenshot [path] [--base64]` and `phone read --screenshot [path] [--base64]` capture the UI tree and PNG screenshot in one call (zero overhead when omitted), and MCP `phone_snapshot` / `phone_read` return an inline `image` block when `screenshot: true`.
 - **Core control and screen reads.** `devices`, `doctor`, `snapshot`/`tree`, `read [-i]` (Markdown output by default), `tap`, `type`, `swipe`, `scroll`, `press`, `open`, `screenshot`, and `--format <compact|markdown|json>`.
 - **Browser and WebView inspection.** `phone browser` (keeping `phone cdp` as an alias), `phone browser call`, and an iOS 27+ Safari and WebView loopback WebKit Inspector WebSocket bridge (`phone browser ws` only: `--protocol <webkit|cdp>` and `--cdp-compat`, which cannot combine `--protocol webkit` with `--cdp-compat`).
 - **App maps, exploration, and Live View.** `phone map <show|route|validate|sanitize|record>`, zero-LLM-key local app exploration with `phone walk`, and local loopback browser Live View with `phone live`.
@@ -35,8 +38,9 @@ In `v0.4.0`, prebuilt npm release binaries ship for macOS (`arm64`, `x64`) and L
 
 | Target | Connection and OS | Screen reading and input | Browser inspection | Account and cost |
 | --- | --- | --- | --- | --- |
-| Real iPhone (iOS 27+) | USB, Wi-Fi, or Tailscale built directly into the single `phone` binary. Prebuilt `v0.4.0` npm binaries ship for macOS (`arm64`, `x64`) and Linux (`x64`); build from source with Rust on Windows and Linux (`arm64`). No Xcode, WebDriverAgent, Apple Developer signing, or separate `phone-ios` binary required. | Reads the iOS accessibility tree directly with native HID touch and keyboard input, without capturing a Mac iPhone Mirroring window or relying on Vision OCR. | Safari and WebView WebKit Inspector with optional `--cdp-compat` bridge. | Free locally, no account, no model API key, no telemetry. |
-| Real Android and emulators | USB `adb`, Wireless Debugging or `adb connect` over Wi-Fi, and Android Emulators. Prebuilt `v0.4.0` npm binaries ship for macOS (`arm64`, `x64`) and Linux (`x64`); build from source with Rust on Windows and Linux (`arm64`). | Reads the Android UI accessibility tree with `{ ref, seq }` refs, plus ASCII and Unicode typing. | Chrome and WebView CDP, including `phone browser call`. | Free locally, no account, no model API key, no telemetry. |
+| Real iPhone (iOS 27+) | USB, Wi-Fi, or Tailscale built directly into the single `phone` binary (with automatic CLI Wi-Fi enablement on paired USB iPhones). Prebuilt `v0.5.0` binaries ship for macOS (`arm64`, `x64`) and Linux (`x64`); build from source with Rust on Windows and Linux (`arm64`). No Xcode, WebDriverAgent, Apple Developer signing, or separate `phone-ios` binary required. | Reads the iOS accessibility tree directly with native HID touch and keyboard input, without capturing a Mac iPhone Mirroring window or relying on Vision OCR. | Safari and WebView WebKit Inspector with optional `--cdp-compat` bridge. | Free locally, no account, no model API key, no telemetry. |
+| Real iPhone (pre-iOS 27) & iOS Simulator | On macOS with Xcode, `phone wda start` (or `phone wda start --simulator`) auto-builds, launches, and forwards WebDriverAgent in-process (`usbmuxd`, zero `iproxy`). `--wda-url <url>` also connects to any external WebDriverAgent runner. | Reads the iOS accessibility tree with `{ ref, seq }` refs, tap/type/swipe/scroll, and combined `snapshot --screenshot`. | Use native iOS 27+ or Android for browser/CDP inspection. | Free locally, no account, no model API key, no telemetry. |
+| Real Android and emulators | USB `adb`, Wireless Debugging or `adb connect` over Wi-Fi, and Android Emulators. Prebuilt `v0.5.0` binaries ship for macOS (`arm64`, `x64`) and Linux (`x64`); build from source with Rust on Windows and Linux (`arm64`). | Reads the Android UI accessibility tree with `{ ref, seq }` refs, plus ASCII and Unicode typing. | Chrome and WebView CDP, including `phone browser call`. | Free locally, no account, no model API key, no telemetry. |
 | Optional `--cloud` | Same flat control commands against hosted Lusor Cloud iPhones and Cloud Androids using `LUSOR_API_KEY`. | Same control commands, `{ ref, seq }` refs, and `phone mcp` tools for unattended or parallel runs. | `phone --cloud --device <id> browser ws` (or `cdp ws`) returns the Cloud Android CDP WebSocket URL (`tabs`, `eval`, `url`, and `call` are local-only). | Optional Lusor Cloud account and credits when you pass `--cloud`. |
 
 Native iOS 27+ accessibility tree and HID input are built directly into the single `phone` binary with no Xcode, no WebDriverAgent, and no separate `phone-ios` binary required. `PHONE_IOS_DRIVER_BIN` remains an optional override, and `--wda-url <url>` remains available for older iOS runners over an isolated tunnel or `iproxy`, or for iOS Simulator.
@@ -132,7 +136,7 @@ Passing `--seq <n>` on `phone tap` or `phone type --ref` rejects stale refs when
 
 | Flag | Description |
 | --- | --- |
-| `--device <id>`, `-d <id>` | Target a specific device ID or serial when more than one phone is connected. |
+| `--device <id-or-name>`, `-d <id-or-name>` | Target a specific phone by device ID, custom alias (`phone devices rename`), or display name. When omitted, auto-selects the sole ready local phone. |
 | `--platform <ios\|android>` | Restrict device resolution to `ios` (also accepts `iphone`) or `android`. |
 | `--wda-url <url>` | Connect to an isolated WebDriverAgent runner URL (tunnel, USB `iproxy`, or iOS Simulator) instead of native iOS 27+. |
 | `--cloud` | Run the command against Lusor Cloud phones using `LUSOR_API_KEY`. |
@@ -142,14 +146,15 @@ Passing `--seq <n>` on `phone tap` or `phone type --ref` rejects stale refs when
 
 ### Commands
 
-All 19 flat CLI commands live in `v0.4.0`:
+All 20 flat CLI commands live in `v0.5.0`:
 
 | Command | Usage | Description |
 | --- | --- | --- |
-| `devices` | `phone devices` | List connected local iOS and Android devices, or workspace devices with `--cloud`. |
-| `doctor` | `phone doctor [ios\|android\|cloud]` | Check driver health, transport readiness, and credentials for `ios`, `android`, or `cloud`. |
-| `snapshot` | `phone snapshot [-i]` (alias `phone tree`) | Read the active UI accessibility tree and stamp `seq` plus `e0..eN` element refs. Pass `-i` for interactive elements only. |
-| `read` | `phone read [-i]` | Read the active screen as clean Markdown by default (override with `--format compact` or `--json`). |
+| `devices` | `phone devices [rename <id-or-name> <alias> \| rename <id-or-name> --clear \| unname <id-or-name> \| wifi [id-or-name]]` | List connected local iOS (real names + iOS versions + booted Simulators) and Android devices or workspace devices with `--cloud`; save custom aliases (`~/.phone-cli/devices.json`); enable iPhone Wi-Fi lockdown access from the CLI. |
+| `doctor` | `phone doctor [ios\|android\|cloud]` | Check driver health, transport readiness, actionable `phone wda start` hints on macOS, and credentials for `ios`, `android`, or `cloud`. |
+| `wda` | `phone wda <setup\|start\|stop\|status> [--simulator] [--port <n>] [--team <id>] [--wda-source <dir>] [--foreground] [--timeout-s <n>]` | macOS Xcode WebDriverAgent auto-setup and lifecycle manager for pre-iOS 27 iPhones (with in-process `usbmuxd` forwarding) and booted iOS Simulators. Local-only, CLI-only. |
+| `snapshot` | `phone snapshot [-i] [--screenshot [path]] [--base64]` (alias `phone tree`) | Read the active UI accessibility tree and stamp `seq` plus `e0..eN` element refs. Pass `-i` for interactive elements only, and `--screenshot` to capture a PNG in the same call. |
+| `read` | `phone read [-i] [--screenshot [path]] [--base64]` | Read the active screen as clean Markdown by default (override with `--format compact` or `--json`), with optional `--screenshot` capture. |
 | `tap` | `phone tap <ref> [--seq <n>]` / `phone tap <x> <y>` / `phone tap --text\|--desc\|--res <val> [--index <n>]` | Tap a snapshot ref with optional `seq` guard, exact coordinates, or a live 0-based selector. |
 | `type` | `phone type <text> [--ref <eN> [--seq <n>] \| --text\|--desc\|--res <val> [--index <n>]] [--clear] [--submit]` | Enter ASCII or Unicode text into the focused field or a targeted element, with optional `seq` guard, 0-based selector `--index`, clear, and submit. |
 | `swipe` | `phone swipe <x1> <y1> <x2> <y2> [--ms <n>]` / `phone swipe <up\|down\|left\|right> [--ms <n>]` | Perform a coordinate swipe or a directional swipe, with optional duration in milliseconds (`--ms`, `1` to `60000`, default `300`). |
@@ -172,7 +177,9 @@ Local mode runs on your own iPhone, Android device, or emulator with no account 
 
 ## Contributing
 
-`github.com/lusor-ai/phone-cli` is the single pull request home for code, documentation, mobile app skills (`skills/`), and sanitized app maps (`app_maps/`). Report a reproducible issue with sanitized command output at [github.com/lusor-ai/phone-cli/issues](https://github.com/lusor-ai/phone-cli/issues), and read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. App map pull requests follow [app_maps/SCHEMA.md](app_maps/SCHEMA.md) and must pass `phone map validate <path> --strict`.
+`github.com/lusor-ai/phone-cli` is the pull request home for the CLI, platform drivers, documentation, and sanitized app maps (`app_maps/<app>/app-map.json`). Report a reproducible issue with sanitized command output at [github.com/lusor-ai/phone-cli/issues](https://github.com/lusor-ai/phone-cli/issues), and read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. App map pull requests follow [app_maps/SCHEMA.md](app_maps/SCHEMA.md) and must pass `phone map validate <path> --strict`.
+
+Until the app skills catalog cutover completes, mobile app skills go to [github.com/lusor-ai/lusor](https://github.com/lusor-ai/lusor) following [CONTRIBUTING.md#app-skills](https://github.com/lusor-ai/lusor/blob/main/CONTRIBUTING.md#app-skills). Submit new skills and hiring challenges under `skills-unverified/<app>/SKILL.md`, and submit verified updates under `skills/<app>/`.
 
 ## Credits
 

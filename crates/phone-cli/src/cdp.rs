@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
 
+use crate::backend::resolve_local_device_id;
 use crate::browser_bridge::{BrowserBridgeConfig, BrowserBridgeServer};
 use crate::cli::{BrowserProtocol, CdpAction, GlobalOptions, OutputFormat};
 use crate::ios_native::{IosCdpRequest, IosNativeBackend, IosNativeSessionScope, NativeIosDriver};
@@ -58,6 +59,12 @@ pub fn run_local_cdp(
             "WebDriverAgent does not expose WebInspector CDP; remove --wda-url to use the built-in iOS 27+ WebInspector driver",
         ));
     }
+    let mut resolved_global = global.clone();
+    if let Some(raw_device) = global.device.as_deref() {
+        resolved_global.device = Some(resolve_local_device_id(raw_device, global.platform)?);
+    }
+    let global = &resolved_global;
+
     if global.platform == Some(Platform::Ios) {
         return run_ios_cdp(global, action);
     }
@@ -67,7 +74,7 @@ pub fn run_local_cdp(
         Err(android_err) => {
             if global.platform.is_none() {
                 if let Ok(driver) = NativeIosDriver::discover() {
-                    let ios_devices = driver.list_devices().unwrap_or_default();
+                    let ios_devices = driver.list_devices_fast().unwrap_or_default();
                     let has_match = match global.device.as_deref() {
                         Some(want) => ios_devices.iter().any(|d| same_udid(&d.id, want)),
                         None => !ios_devices.is_empty(),

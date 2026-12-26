@@ -6,17 +6,22 @@
 use std::fmt::Write as _;
 
 use lusor_drivers::adb::{adb_recovery_steps, AdbClient, AdbError};
+use lusor_drivers::wda::WdaStatus;
+use lusor_ios_native::same_udid;
 use serde::Serialize;
 use serde_json::json;
 
+use crate::backend::resolve_local_device_id;
 use crate::cli::{DoctorTarget, GlobalOptions, VERSION};
 use crate::cloud::{
     fetch_cloud_devices, load_cloud_api_key, resolve_cloud_api_url, CloudConfig, CLOUD_SIGNUP_URL,
 };
 use crate::ios_native::{
-    find_executable_on_path, resolve_wda_url, IosNativeBackend, NativeIosDriver, WdaIosAdapter,
+    find_executable_on_path, probe_wda_ready, resolve_wda_url, IosNativeBackend, NativeIosDriver,
+    WdaIosAdapter,
 };
 use crate::output::{CliError, CommandOutput, EXIT_OK, EXIT_RUNTIME};
+use crate::wda::{list_active_managed_wda, list_booted_simulators, SimulatorDevice};
 
 /// Status of an individual diagnostic check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -215,6 +220,67 @@ fn run_android_checks() -> (bool, Vec<DoctorCheck>) {
     }
 }
 
+/// Builds the `ios.simulator` diagnostic check when one or more iOS Simulators are booted.
+#[must_use]
+pub fn build_simulator_doctor_check(
+    booted: &[SimulatorDevice],
+    wda_ready: Option<&WdaStatus>,
+    managed_sim_udid: Option<&str>,
+) -> Option<DoctorCheck> {
+    if booted.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = booted
+        .iter()
+        .take(3)
+        .map(|s| format!("{} ({})", s.name, s.runtime))
+        .collect();
+    let suffix = if booted.len() > 3 {
+        format!(", +{} more", booted.len() - 3)
+    } else {
+        String::new()
+    };
+    let served = wda_ready.is_some_and(|st| {
+        managed_sim_udid.is_some_and(|u| booted.iter().any(|sim| same_udid(&sim.udid, u)))
+            || st
+                .udid
+                .as_deref()
+                .is_some_and(|u| booted.iter().any(|sim| same_udid(&sim.udid, u)))
+            || st
+                .model
+                .as_deref()
+                .is_some_and(|m| m.to_ascii_lowercase().contains("simulator"))
+    });
+    if served {
+        Some(DoctorCheck {
+            id: "ios.simulator".to_string(),
+            status: CheckStatus::Ok,
+            detail: format!(
+                "{} booted iOS Simulator(s) ({}{}); WebDriverAgent ready",
+                booted.len(),
+                names.join(", "),
+                suffix
+            ),
+            fix: None,
+        })
+    } else {
+        Some(DoctorCheck {
+            id: "ios.simulator".to_string(),
+            status: CheckStatus::Warn,
+            detail: format!(
+                "{} booted iOS Simulator(s) detected ({}{})",
+                booted.len(),
+                names.join(", "),
+                suffix
+            ),
+            fix: Some(
+                "Run `phone wda start --simulator` to auto-build and launch WebDriverAgent for a booted iOS Simulator."
+                    .to_string(),
+            ),
+        })
+    }
+}
+
 fn run_ios_checks(
     explicit_wda: Option<&str>,
     explicit_device: Option<&str>,
@@ -222,9 +288,17 @@ fn run_ios_checks(
     let mut checks = Vec::new();
     let mut ios_ready = false;
 
+    let resolved_device = match explicit_device {
+        Some(raw) => Some(resolve_local_device_id(
+            raw,
+            Some(lusor_format::Platform::Ios),
+        )?),
+        None => None,
+    };
+
     match NativeIosDriver::discover() {
         Ok(driver) => {
-            let status = driver.doctor_for(explicit_device);
+            let status = driver.doctor_for(resolved_device.as_deref());
             if status.ok {
                 ios_ready = true;
             }
@@ -252,8 +326,32 @@ fn run_ios_checks(
         }
     }
 
-    let wda_url =
+    let mut wda_url =
         resolve_wda_url(explicit_wda).map_err(|e| CliError::bad_request("bad_request", e))?;
+    let mut active_wda_status = probe_wda_ready(&wda_url);
+    let mut managed_sim_udid: Option<String> = None;
+
+    if explicit_wda.is_none() {
+        let managed = list_active_managed_wda();
+        if let Some(found) = managed.iter().find(|st| st.wda_url == wda_url) {
+            if found.mode == "simulator" {
+                managed_sim_udid = Some(found.udid.clone());
+            }
+        }
+        if active_wda_status.is_none() {
+            for st in managed {
+                if let Some(probed) = probe_wda_ready(&st.wda_url) {
+                    wda_url = st.wda_url;
+                    if st.mode == "simulator" {
+                        managed_sim_udid = Some(st.udid);
+                    }
+                    active_wda_status = Some(probed);
+                    break;
+                }
+            }
+        }
+    }
+
     if let Ok(adapter) = WdaIosAdapter::new(&wda_url) {
         let status = adapter.doctor();
         if status.ok {
@@ -269,6 +367,15 @@ fn run_ios_checks(
             detail: status.detail,
             fix: status.fix,
         });
+    }
+
+    let booted_sims = list_booted_simulators();
+    if let Some(sim_check) = build_simulator_doctor_check(
+        &booted_sims,
+        active_wda_status.as_ref(),
+        managed_sim_udid.as_deref(),
+    ) {
+        checks.push(sim_check);
     }
 
     Ok((ios_ready, checks))

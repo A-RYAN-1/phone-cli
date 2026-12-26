@@ -27,8 +27,9 @@ use crate::browser_bridge::{
 };
 use crate::cdp::{cdp_ws_call, fetch_devtools_tabs, probe_devtools_ws_url};
 use crate::cli::{
-    parse_args, usage_for, BrowserProtocol, CdpAction, Command, Direction, DoctorTarget,
-    GlobalOptions, OutputFormat, SkillAction, SkillAgent, SkillScope, SwipeSpec, TapSpec, TypeSpec,
+    parse_args, usage_for, BrowserProtocol, CdpAction, Command, DevicesAction, Direction,
+    DoctorTarget, GlobalOptions, OutputFormat, SkillAction, SkillAgent, SkillScope,
+    SnapshotScreenshotSpec, SwipeSpec, TapSpec, TypeSpec,
 };
 use crate::cloud::{
     build_cloud_browser_ws_url, build_cloud_interact_body, build_cloud_open_action,
@@ -221,7 +222,7 @@ fn parses_global_flags_anywhere_in_argv() {
 fn parses_all_thirteen_verbs_and_aliases() {
     assert_eq!(
         parse_args(&s(&["devices"])).expect("devices").command,
-        Command::Devices
+        Command::Devices(DevicesAction::List)
     );
     assert_eq!(
         parse_args(&s(&["doctor", "cloud"]))
@@ -231,7 +232,10 @@ fn parses_all_thirteen_verbs_and_aliases() {
     );
     assert_eq!(
         parse_args(&s(&["tree", "-i"])).expect("tree").command,
-        Command::Snapshot { interactive: true }
+        Command::Snapshot {
+            interactive: true,
+            screenshot: None,
+        }
     );
     assert_eq!(
         parse_args(&s(&["tap", "120", "340"]))
@@ -530,7 +534,7 @@ fn mcp_jsonrpc_handles_initialize_list_ping_notifications_and_tool_calls() {
                      cmd: &Command|
      -> Result<CommandOutput, crate::output::CliError> {
         match cmd {
-            Command::Devices => Ok(CommandOutput::ok(
+            Command::Devices(DevicesAction::List) => Ok(CommandOutput::ok(
                 "no devices found",
                 json!({ "devices": [] }),
             )),
@@ -1657,7 +1661,13 @@ fn parses_browser_and_cdp_alias_call_ws_read_and_format_flags() {
     }
 
     let read_default = parse_args(&s(&["read"])).expect("read");
-    assert_eq!(read_default.command, Command::Read { interactive: false });
+    assert_eq!(
+        read_default.command,
+        Command::Read {
+            interactive: false,
+            screenshot: None,
+        }
+    );
     assert_eq!(
         read_default.global.read_output_format(),
         OutputFormat::Markdown
@@ -1665,7 +1675,13 @@ fn parses_browser_and_cdp_alias_call_ws_read_and_format_flags() {
     assert!(!read_default.global.json);
 
     let read_compact = parse_args(&s(&["read", "-i", "--format", "compact"])).expect("read -i");
-    assert_eq!(read_compact.command, Command::Read { interactive: true });
+    assert_eq!(
+        read_compact.command,
+        Command::Read {
+            interactive: true,
+            screenshot: None,
+        }
+    );
     assert_eq!(
         read_compact.global.read_output_format(),
         OutputFormat::Compact
@@ -2713,7 +2729,13 @@ fn mcp_supports_phone_browser_phone_read_and_phone_cdp_alias() {
     let (read_global, read_cmd) =
         parse_mcp_tool_call("phone_read", &json!({ "interactive": true }), &defaults)
             .expect("phone_read");
-    assert_eq!(read_cmd, Command::Read { interactive: true });
+    assert_eq!(
+        read_cmd,
+        Command::Read {
+            interactive: true,
+            screenshot: None,
+        }
+    );
     assert_eq!(read_global.read_output_format(), OutputFormat::Markdown);
 
     let (_, call_cmd) = parse_mcp_tool_call(
@@ -2768,7 +2790,7 @@ fn mcp_supports_phone_browser_phone_read_and_phone_cdp_alias() {
                     "42",
                     json!({ "action": "eval", "expression": expression, "value": 42 }),
                 )),
-                Command::Read { interactive } => Ok(CommandOutput::ok(
+                Command::Read { interactive, .. } => Ok(CommandOutput::ok(
                     "# App\n\n> seq: 1",
                     json!({ "seq": 1, "interactive": interactive }),
                 )),
@@ -9223,4 +9245,2188 @@ fn watch_standalone_mp4_extraction_with_real_ffmpeg_and_missing_dep_check() {
     assert_eq!(r.loops[0].repetitions, 4);
     assert_eq!(r.timeline.len(), 4);
     assert!(r.timeline.iter().all(|e| e.frame_sha256.len() == 64));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn wda_cli_parsing_help_bounds_cloud_rejection_and_cli_only_mcp() {
+    use crate::cli::{
+        WdaAction, WdaServeSpec, WdaSetupSpec, WdaStartSpec, WdaStatusSpec, WdaStopSpec,
+    };
+
+    assert!(usage_for(None).contains("wda <setup|start|stop|status>"));
+    assert!(!usage_for(None).contains("__serve"));
+    let help = usage_for(Some("wda"));
+    for token in [
+        "wda setup",
+        "wda start",
+        "wda stop",
+        "wda status",
+        "--port",
+        "--simulator",
+        "--team",
+        "--bundle-prefix",
+        "--wda-source",
+        "--rebuild",
+        "--foreground",
+        "--timeout-s",
+    ] {
+        assert!(help.contains(token), "wda help missing {token}: {help}");
+    }
+    assert!(!help.contains("__serve"));
+
+    // CLI-only: wda must NOT be exposed in MCP tools.
+    assert!(
+        !mcp_tool_definitions().iter().any(|def| {
+            def.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| n.contains("wda"))
+        }),
+        "phone wda must stay CLI-only and not be exposed in MCP"
+    );
+
+    assert_eq!(
+        parse_args(&s(&["wda", "setup"]))
+            .expect("wda setup")
+            .command,
+        Command::Wda(WdaAction::Setup(WdaSetupSpec {
+            simulator: false,
+            team: None,
+            bundle_prefix: "ai.lusor.wda".to_string(),
+            wda_source: None,
+            rebuild: false,
+            timeout_s: 120,
+        }))
+    );
+
+    assert_eq!(
+        parse_args(&s(&[
+            "wda",
+            "start",
+            "--port",
+            "8200",
+            "--simulator",
+            "--team=AB12CD34EF",
+            "--bundle-prefix=com.example.wda",
+            "--wda-source",
+            "/tmp/wda",
+            "--rebuild",
+            "--foreground",
+            "--timeout-s=90",
+        ]))
+        .expect("wda start")
+        .command,
+        Command::Wda(WdaAction::Start(WdaStartSpec {
+            port: 8200,
+            simulator: true,
+            team: Some("AB12CD34EF".to_string()),
+            bundle_prefix: "com.example.wda".to_string(),
+            wda_source: Some("/tmp/wda".to_string()),
+            rebuild: true,
+            foreground: true,
+            timeout_s: 90,
+        }))
+    );
+
+    assert_eq!(
+        parse_args(&s(&["wda", "stop", "--port=8105", "--timeout-s", "30"]))
+            .expect("wda stop")
+            .command,
+        Command::Wda(WdaAction::Stop(WdaStopSpec {
+            port: 8105,
+            timeout_s: 30,
+        }))
+    );
+
+    assert_eq!(
+        parse_args(&s(&["wda", "status"]))
+            .expect("wda status")
+            .command,
+        Command::Wda(WdaAction::Status(WdaStatusSpec { port: 8100 }))
+    );
+
+    assert_eq!(
+        parse_args(&s(&[
+            "wda",
+            "__serve",
+            "--device",
+            "00008110-001A2B3C",
+            "--port",
+            "8102",
+            "--wda-source",
+            "/tmp/src",
+            "--derived-data",
+            "/tmp/dd",
+            "--instance-id",
+            "wda-123-abc",
+        ]))
+        .expect("wda __serve")
+        .command,
+        Command::Wda(WdaAction::Serve(WdaServeSpec {
+            port: 8102,
+            remote_port: 8100,
+            simulator: false,
+            team: None,
+            bundle_prefix: "ai.lusor.wda".to_string(),
+            wda_source: "/tmp/src".to_string(),
+            derived_data: "/tmp/dd".to_string(),
+            instance_id: "wda-123-abc".to_string(),
+            log_path: None,
+            timeout_s: 120,
+        }))
+    );
+
+    for bad in [
+        &["wda"][..],
+        &["wda", "bogus"][..],
+        &["wda", "start", "--port", "0"][..],
+        &["wda", "start", "--port", "70000"][..],
+        &["wda", "start", "--port", "8100", "--port", "8101"][..],
+        &["wda", "start", "--timeout-s", "4"][..],
+        &["wda", "start", "--timeout-s", "601"][..],
+        &["wda", "setup", "--team", "BAD-TEAM"][..],
+        &["wda", "setup", "--team", "$(whoami)"][..],
+        &[
+            "wda",
+            "setup",
+            "--team",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        ][..],
+        &["wda", "setup", "--bundle-prefix", "single"][..],
+        &["wda", "setup", "--bundle-prefix", ".ai.lusor"][..],
+        &["wda", "setup", "--bundle-prefix", "ai..lusor"][..],
+        &["wda", "setup", "--bundle-prefix", "ai.-bad.wda"][..],
+        &["wda", "setup", "--bundle-prefix", "ai.$(evil).wda"][..],
+        &["wda", "setup", "--foreground"][..],
+        &["wda", "setup", "--port", "8100"][..],
+        &["wda", "start", "--instance-id", "abc"][..],
+        &["wda", "stop", "--simulator"][..],
+        &["wda", "status", "--timeout-s", "10"][..],
+    ] {
+        let err = parse_args(&s(bad)).expect_err(&format!("expected failure for {bad:?}"));
+        assert_eq!(err.exit_code, EXIT_BAD_REQUEST);
+        assert!(!err.message.contains("__serve"));
+    }
+
+    // --cloud is rejected with exit-2 unsupported_mode on every wda subcommand.
+    for sub in ["setup", "start", "stop", "status"] {
+        let parsed = parse_args(&s(&["--cloud", "wda", sub])).expect("parse cloud wda");
+        let err =
+            dispatch_command(&parsed.global, &parsed.command).expect_err("wda --cloud must fail");
+        assert_eq!(err.exit_code, EXIT_BAD_REQUEST);
+        assert_eq!(err.code, "unsupported_mode");
+    }
+
+    // --platform android is rejected with exit-2 unsupported_platform.
+    let android_wda =
+        parse_args(&s(&["--platform", "android", "wda", "status"])).expect("parse android wda");
+    let err = dispatch_command(&android_wda.global, &android_wda.command)
+        .expect_err("wda --platform android must fail");
+    assert_eq!(err.exit_code, EXIT_BAD_REQUEST);
+    assert_eq!(err.code, "unsupported_platform");
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let local_wda = parse_args(&s(&["wda", "status"])).expect("parse local wda");
+        let err = dispatch_command(&local_wda.global, &local_wda.command)
+            .expect_err("wda on non-macOS must fail");
+        assert_eq!(err.code, "unsupported_platform");
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn wda_signing_team_parsing_json_xml_keychain_der_and_selection() {
+    use crate::wda::{
+        choose_signing_team, parse_xcode_teams_json, parse_xcode_teams_xml, subject_ou_from_der,
+        teams_from_certificates, valid_development_hashes, SigningTeam, TeamResolution,
+    };
+
+    let xcode_json = json!({
+        "IDEProvisioningTeamByIdentifier": {
+            "AB12CD34EF": {
+                "teamID": "AB12CD34EF",
+                "teamName": "Personal Team",
+                "teamType": "Personal Team",
+                "isFreeProvisioningTeam": 1
+            },
+            "BAD-ID": {
+                "teamID": "BAD-ID",
+                "teamName": "Ignored"
+            }
+        },
+        "IDEProvisioningTeams": {
+            "user@example.com": [
+                {
+                    "teamID": "AB12CD34EF",
+                    "isFreeProvisioningTeam": true
+                },
+                {
+                    "teamID": "ZY98XW76VU",
+                    "teamName": "Acme Corp",
+                    "isFreeProvisioningTeam": "0"
+                }
+            ]
+        }
+    });
+    let teams = parse_xcode_teams_json(&xcode_json);
+    assert_eq!(teams.len(), 2);
+    assert_eq!(teams[0].id, "AB12CD34EF");
+    assert_eq!(teams[0].free, Some(true));
+    assert_eq!(teams[0].name.as_deref(), Some("Personal Team"));
+    assert_eq!(teams[1].id, "ZY98XW76VU");
+    assert_eq!(teams[1].free, Some(false));
+    assert_eq!(teams[1].name.as_deref(), Some("Acme Corp"));
+
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>SomeDate</key><date>2026-12-26T00:00:00Z</date>
+  <key>SomeData</key><data>AAAA</data>
+  <key>IDEProvisioningTeamByIdentifier</key>
+  <dict>
+    <key>TEAM123456</key>
+    <dict>
+      <key>teamID</key><string>TEAM123456</string>
+      <key>teamName</key><string>Dev &amp; Co</string>
+      <key>teamType</key><string>Personal Team</string>
+      <key>isFreeProvisioningTeam</key><true/>
+    </dict>
+  </dict>
+</dict></plist>"#;
+    let xml_teams = parse_xcode_teams_xml(xml);
+    assert_eq!(xml_teams.len(), 1);
+    assert_eq!(xml_teams[0].id, "TEAM123456");
+    assert_eq!(xml_teams[0].name.as_deref(), Some("Dev & Co"));
+    assert_eq!(xml_teams[0].free, Some(true));
+
+    let identity_out = "\
+  1) 0123456789ABCDEF0123456789ABCDEF01234567 \"Apple Development: Jane Doe (XYZ9999999)\"
+  2) FEDCBA9876543210FEDCBA9876543210FEDCBA98 \"Developer ID Application: Acme (ZY98XW76VU)\"
+     2 valid identities found
+";
+    let hashes = valid_development_hashes(identity_out);
+    assert_eq!(
+        hashes,
+        vec!["0123456789ABCDEF0123456789ABCDEF01234567".to_string()]
+    );
+
+    // DER fragment: OID 2.5.4.11 (06 03 55 04 0B) + UTF8String (0C) len 10 (0A) + "KC98765432"
+    let mut der = vec![0x30, 0x15, 0x06, 0x03, 0x55, 0x04, 0x0B, 0x0C, 0x0A];
+    der.extend_from_slice(b"KC98765432");
+    assert_eq!(subject_ou_from_der(&der).as_deref(), Some("KC98765432"));
+    let mut der_hex = String::with_capacity(der.len() * 2);
+    for b in &der {
+        use std::fmt::Write as _;
+        let _ = write!(der_hex, "{b:02X}");
+    }
+
+    let cert_out = format!(
+        "SHA-1 hash: 0123456789abcdef0123456789abcdef01234567\n    \"subj\"<blob>=0x{der_hex}  \"...\"\n\
+         SHA-1 hash: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n    \"subj\"<blob>=0x{der_hex}  \"...\"\n"
+    );
+    assert_eq!(
+        teams_from_certificates(&cert_out, &hashes),
+        vec!["KC98765432".to_string()]
+    );
+
+    assert_eq!(choose_signing_team(None, &[], &[]), TeamResolution::None);
+    assert_eq!(
+        choose_signing_team(Some("EXPLICIT01"), &teams, &[]),
+        TeamResolution::One(SigningTeam {
+            id: "EXPLICIT01".to_string(),
+            name: None,
+            kind: None,
+            free: None,
+        })
+    );
+    assert_eq!(
+        choose_signing_team(None, &[], &["KC98765432".to_string()]),
+        TeamResolution::One(SigningTeam {
+            id: "KC98765432".to_string(),
+            name: None,
+            kind: None,
+            free: None,
+        })
+    );
+    assert!(matches!(
+        choose_signing_team(None, &teams, &["KC98765432".to_string()]),
+        TeamResolution::Ambiguous(list) if list.len() == 3
+    ));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn wda_preflight_xcodebuild_plans_and_source_resolution() {
+    use crate::wda::{
+        build_for_testing_plan, classify_xcode_developer_dir, derive_wda_bundle_ids,
+        find_enclosing_wda_source, is_stale_provisioning_profile_error, needs_cargo_for_wda_source,
+        resolve_wda_source_candidate, test_without_building_plan, verify_xcodebuild_version_output,
+    };
+
+    let clt_err = classify_xcode_developer_dir("/Library/Developer/CommandLineTools")
+        .expect_err("CLT path must fail");
+    assert_eq!(clt_err.code, "xcode_clt_only");
+    assert!(clt_err.message.contains("xcode-select"));
+
+    let empty_err = classify_xcode_developer_dir("   ").expect_err("empty path must fail");
+    assert_eq!(empty_err.code, "xcode_missing");
+
+    assert_eq!(
+        classify_xcode_developer_dir("/Applications/Xcode.app/Contents/Developer")
+            .expect("full Xcode path"),
+        std::path::PathBuf::from("/Applications/Xcode.app/Contents/Developer")
+    );
+
+    assert_eq!(
+        verify_xcodebuild_version_output("Xcode 16.2\nBuild version 16C5032a\n", "", true)
+            .expect("valid xcodebuild"),
+        "Xcode 16.2"
+    );
+    assert_eq!(
+        verify_xcodebuild_version_output(
+            "",
+            "xcode-select: error: tool 'xcodebuild' requires Xcode, but active developer directory '/Library/Developer/CommandLineTools' is a command line tools instance",
+            false,
+        )
+        .expect_err("clt xcodebuild")
+        .code,
+        "xcode_clt_only"
+    );
+    let lic_err =
+        verify_xcodebuild_version_output("", "You have not agreed to the Xcode license", false)
+            .expect_err("license error");
+    assert!(lic_err.message.contains("license"));
+
+    let ids = derive_wda_bundle_ids("ai.lusor.wda", "AB12CD34EF");
+    assert_eq!(ids.test_bundle_id, "ai.lusor.wda.AB12CD34EF.UITests");
+    assert_eq!(
+        ids.runner_bundle_id,
+        "ai.lusor.wda.AB12CD34EF.UITests.xctrunner"
+    );
+    assert_eq!(
+        ids.broadcast_bundle_id,
+        "ai.lusor.wda.AB12CD34EF.UITests.xctrunner.broadcast"
+    );
+
+    let src = std::path::Path::new("/tmp/wda-src");
+    let dd = std::path::Path::new("/tmp/wda-dd");
+
+    let dev_build = build_for_testing_plan(
+        src,
+        dd,
+        false,
+        Some("00008110-001A2B3C"),
+        Some("AB12CD34EF"),
+        "ai.lusor.wda",
+        "arm64",
+    );
+    assert!(dev_build.args.contains(&"build-for-testing".to_string()));
+    assert!(dev_build.args.contains(&"id=00008110-001A2B3C".to_string()));
+    assert!(dev_build
+        .args
+        .contains(&"-allowProvisioningUpdates".to_string()));
+    assert!(dev_build
+        .args
+        .contains(&"-allowProvisioningDeviceRegistration".to_string()));
+    assert!(dev_build
+        .args
+        .contains(&"DEVELOPMENT_TEAM=AB12CD34EF".to_string()));
+    assert!(dev_build.args.contains(
+        &"PHONE_WDA_ID_WebDriverAgentRunner=ai.lusor.wda.AB12CD34EF.UITests".to_string()
+    ));
+    assert!(dev_build.args.contains(
+        &"PHONE_WDA_ID_WebDriverAgentBroadcast=ai.lusor.wda.AB12CD34EF.UITests.xctrunner.broadcast"
+            .to_string()
+    ));
+
+    let dev_launch = test_without_building_plan(
+        src,
+        dd,
+        false,
+        "00008110-001A2B3C",
+        8100,
+        Some("AB12CD34EF"),
+        "ai.lusor.wda",
+        "arm64",
+    );
+    assert!(dev_launch
+        .args
+        .contains(&"test-without-building".to_string()));
+    assert!(dev_launch
+        .envs
+        .contains(&("TEST_RUNNER_USE_PORT".to_string(), "8100".to_string())));
+    assert!(dev_launch
+        .envs
+        .contains(&("TEST_RUNNER_USE_IP".to_string(), "127.0.0.1".to_string())));
+    assert!(dev_launch.envs.contains(&(
+        "TEST_RUNNER_WDA_PRODUCT_BUNDLE_IDENTIFIER".to_string(),
+        "ai.lusor.wda.AB12CD34EF.UITests.xctrunner".to_string(),
+    )));
+
+    let sim_build = build_for_testing_plan(src, dd, true, None, None, "ai.lusor.wda", "arm64");
+    assert!(sim_build.args.contains(&"iphonesimulator".to_string()));
+    assert!(sim_build
+        .args
+        .contains(&"CODE_SIGNING_ALLOWED=NO".to_string()));
+    assert!(!sim_build
+        .args
+        .iter()
+        .any(|a| a.starts_with("DEVELOPMENT_TEAM=")));
+
+    let sim_launch = test_without_building_plan(
+        src,
+        dd,
+        true,
+        "SIM-UDID-1234",
+        8123,
+        None,
+        "ai.lusor.wda",
+        "arm64",
+    );
+    assert!(sim_launch
+        .args
+        .contains(&"platform=iOS Simulator,id=SIM-UDID-1234".to_string()));
+    assert!(sim_launch
+        .args
+        .contains(&"CODE_SIGNING_ALLOWED=NO".to_string()));
+    assert!(sim_launch
+        .envs
+        .contains(&("TEST_RUNNER_USE_PORT".to_string(), "8123".to_string())));
+    assert!(sim_launch
+        .envs
+        .contains(&("USE_IP".to_string(), "127.0.0.1".to_string())));
+
+    assert!(is_stale_provisioning_profile_error(
+        "error: Provisioning profile \"iOS Team\" doesn't include signing certificate"
+    ));
+    assert!(!is_stale_provisioning_profile_error("error: linker failed"));
+
+    // Source resolution and cargo preflight detection.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let wda_dir = tmp.path().join("apps").join("ios-wda");
+    std::fs::create_dir_all(wda_dir.join("WebDriverAgent.xcodeproj")).expect("mkdir xcodeproj");
+    assert_eq!(
+        resolve_wda_source_candidate(tmp.path()),
+        Some(wda_dir.clone())
+    );
+    let nested = tmp.path().join("crates").join("phone-cli");
+    std::fs::create_dir_all(&nested).expect("mkdir nested");
+    assert_eq!(find_enclosing_wda_source(&nested), Some(wda_dir.clone()));
+
+    // Without prebuilt archive, cargo is required for both device and simulator.
+    assert!(needs_cargo_for_wda_source(&wda_dir, false));
+    assert!(needs_cargo_for_wda_source(&wda_dir, true));
+
+    // With prebuilt device archive and no crate manifest, device build needs no cargo.
+    let prebuilt_dev = wda_dir
+        .join("Lusor")
+        .join("Vendor")
+        .join("ios-runner")
+        .join("device");
+    std::fs::create_dir_all(&prebuilt_dev).expect("mkdir prebuilt");
+    std::fs::write(prebuilt_dev.join("liblusor_ios_runner.a"), b"stub").expect("write archive");
+    assert!(!needs_cargo_for_wda_source(&wda_dir, false));
+    assert!(needs_cargo_for_wda_source(&wda_dir, true));
+}
+
+#[test]
+fn wda_state_persistence_symlink_refusal_and_pid_verification() {
+    use crate::wda::{
+        is_verified_supervisor_command, is_verified_xcodebuild_command, load_wda_state,
+        remove_wda_state, save_wda_state, wda_state_path, ManagedWdaState,
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let wda_dir = tmp.path().join("wda");
+    let state = ManagedWdaState {
+        instance_id: "wda-999-1-abcd".to_string(),
+        supervisor_pid: 4242,
+        supervisor_started_at: Some("Sat Dec 26 18:00:00 2026".to_string()),
+        xcodebuild_pid: Some(4343),
+        xcodebuild_started_at: Some("Sat Dec 26 18:00:01 2026".to_string()),
+        runner_instance_id: Some("runner-uuid-1".to_string()),
+        mode: "device".to_string(),
+        udid: "00008110-001A2B3C".to_string(),
+        port: 8100,
+        remote_port: 8100,
+        wda_url: "http://127.0.0.1:8100".to_string(),
+        team: Some("AB12CD34EF".to_string()),
+        bundle_id: Some("ai.lusor.wda.AB12CD34EF.UITests.xctrunner".to_string()),
+        derived_data: "/tmp/dd/device-AB12CD34EF".to_string(),
+        log_path: Some("/tmp/logs/wda-8100.log".to_string()),
+        started_at_unix_ms: 1_700_000_000_000,
+    };
+
+    save_wda_state(&wda_dir, &state).expect("save wda state");
+    let loaded = load_wda_state(&wda_dir, 8100)
+        .expect("load wda state")
+        .expect("state should exist");
+    assert_eq!(loaded, state);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir_mode = std::fs::metadata(&wda_dir)
+            .expect("dir meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        let file_mode = std::fs::metadata(wda_state_path(&wda_dir, 8100))
+            .expect("file meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(file_mode, 0o600);
+
+        let target = tmp.path().join("outside.json");
+        std::fs::write(&target, b"{}").expect("write outside");
+        symlink(&target, wda_state_path(&wda_dir, 8199)).expect("symlink state");
+        let err = load_wda_state(&wda_dir, 8199).expect_err("must refuse symlinked state");
+        assert_eq!(err.code, "unsafe_path");
+    }
+
+    // Wrong instance ID does not delete another supervisor's state.
+    remove_wda_state(&wda_dir, 8100, Some("wda-other-instance")).expect("mismatch no-op");
+    assert!(load_wda_state(&wda_dir, 8100).expect("reload").is_some());
+
+    // Matching instance ID removes it cleanly.
+    remove_wda_state(&wda_dir, 8100, Some("wda-999-1-abcd")).expect("remove matching");
+    assert!(load_wda_state(&wda_dir, 8100).expect("reload").is_none());
+
+    // Verified PID command checks prevent killing unrelated recycled PIDs.
+    assert!(is_verified_supervisor_command(
+        "/usr/local/bin/phone wda __serve --port 8100 --instance-id wda-999-1-abcd",
+        &state
+    ));
+    assert!(is_verified_supervisor_command(
+        "phone wda start --foreground --port 8100",
+        &state
+    ));
+    assert!(!is_verified_supervisor_command(
+        "/usr/bin/python3 server.py",
+        &state
+    ));
+    assert!(!is_verified_supervisor_command(
+        "/usr/local/bin/phone wda __serve --port 8100 --instance-id wda-different",
+        &state
+    ));
+    let port_810_state = ManagedWdaState {
+        port: 810,
+        ..state.clone()
+    };
+    assert!(!is_verified_supervisor_command(
+        "phone wda start --foreground --port 8100",
+        &port_810_state
+    ));
+
+    assert!(is_verified_xcodebuild_command(
+        "xcodebuild test-without-building -derivedDataPath /tmp/dd/device-AB12CD34EF",
+        &state
+    ));
+    assert!(!is_verified_xcodebuild_command(
+        "xcodebuild test-without-building -derivedDataPath /tmp/other",
+        &state
+    ));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn wda_simulators_doctor_hints_and_devices_merge() {
+    use crate::backend::{merge_simulator_devices, UnifiedDevice};
+    use crate::doctor::{build_simulator_doctor_check, CheckStatus};
+    use crate::ios_native::ios_doctor_from_report_for_os;
+    use crate::wda::{parse_booted_simulators, SimulatorDevice};
+    use lusor_drivers::wda::WdaStatus;
+    use lusor_ios_native::{DeviceConnection, DoctorDevice, DoctorReport};
+
+    let simctl_json = br#"{
+      "devices": {
+        "com.apple.CoreSimulator.SimRuntime.iOS-18-2": [
+          { "udid": "SIM-2", "name": "iPhone 16 Pro", "state": "Booted", "isAvailable": true },
+          { "udid": "SIM-OFF", "name": "iPhone 15", "state": "Shutdown", "isAvailable": true }
+        ],
+        "com.apple.CoreSimulator.SimRuntime.iOS-26-0": [
+          { "udid": "SIM-1", "name": "iPhone 16", "state": "Booted", "isAvailable": true },
+          { "udid": "SIM-UNAVAIL", "name": "Old Sim", "state": "Booted", "isAvailable": false }
+        ]
+      }
+    }"#;
+    let sims = parse_booted_simulators(simctl_json).expect("parse simctl");
+    assert_eq!(sims.len(), 2);
+    assert_eq!(sims[0].name, "iPhone 16");
+    assert_eq!(sims[0].runtime, "iOS 26.0");
+    assert_eq!(sims[1].name, "iPhone 16 Pro");
+    assert_eq!(sims[1].runtime, "iOS 18.2");
+
+    // Pre-iOS 27 device gets actionable `phone wda start` hint on macOS.
+    let pre27_report = DoctorReport {
+        usbmuxd_reachable: true,
+        usbmuxd_error: None,
+        devices: vec![DoctorDevice {
+            udid: "00008110-001A2B3C".to_string(),
+            device_id: 1,
+            connection: DeviceConnection::Usb,
+            ios_version: Some("26.6.2".to_string()),
+            model: Some("iPhone17,1".to_string()),
+            ios_supported: Some(false),
+            paired: true,
+            device_name: Some("Test iPhone".to_string()),
+            developer_mode: Some(true),
+            ddi_ready: None,
+            webinspector_ready: None,
+            issues: vec![
+                "iOS 26.6.2 detected; iOS 27 or later is required for zero-Xcode native control"
+                    .to_string(),
+            ],
+        }],
+        ready: false,
+        summary: "usbmuxd reachable with 1 device(s), but setup action is needed".to_string(),
+    };
+    let mac_doc = ios_doctor_from_report_for_os(&pre27_report, true);
+    assert!(!mac_doc.ok);
+    assert!(mac_doc
+        .fix
+        .as_deref()
+        .is_some_and(|f| f.contains("phone wda start")));
+
+    let linux_doc = ios_doctor_from_report_for_os(&pre27_report, false);
+    assert!(linux_doc
+        .fix
+        .as_deref()
+        .is_some_and(|f| f.contains("--wda-url")));
+
+    // Simulator doctor check: None when empty, Warn with hint when idle, Ok when WDA serves it.
+    assert!(build_simulator_doctor_check(&[], None, None).is_none());
+    let warn_check = build_simulator_doctor_check(&sims, None, None).expect("warn simulator check");
+    assert_eq!(warn_check.id, "ios.simulator");
+    assert_eq!(warn_check.status, CheckStatus::Warn);
+    assert!(warn_check
+        .fix
+        .as_deref()
+        .is_some_and(|f| f.contains("phone wda start --simulator")));
+
+    let wda_ready = WdaStatus {
+        ready: true,
+        session_id: None,
+        model: Some("iPhone Simulator".to_string()),
+        ios_version: Some("18.2".to_string()),
+        udid: Some("SIM-2".to_string()),
+        runner_instance_id: None,
+        screen_bounds: None,
+        raw: json!({}),
+    };
+    let ok_check =
+        build_simulator_doctor_check(&sims, Some(&wda_ready), None).expect("ok simulator check");
+    assert_eq!(ok_check.status, CheckStatus::Ok);
+    assert!(ok_check.fix.is_none());
+
+    // Devices merge enriches existing live WDA simulator without duplicating, and adds idle ones.
+    let mut devices = vec![UnifiedDevice {
+        id: "SIM-2".to_string(),
+        platform: "ios",
+        state: "device".to_string(),
+        transport: Some("wda".to_string()),
+        name: None,
+        alias: None,
+        model: None,
+        ios_version: None,
+        driver: "wda".to_string(),
+        ready: true,
+        recovery_hint: None,
+    }];
+    merge_simulator_devices(&mut devices, &sims);
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[0].id, "SIM-2");
+    assert_eq!(devices[0].transport.as_deref(), Some("simulator"));
+    assert_eq!(devices[0].model.as_deref(), Some("iPhone 16 Pro"));
+    assert_eq!(devices[0].name.as_deref(), Some("iPhone 16 Pro"));
+    assert_eq!(devices[0].state, "device");
+    assert!(devices[0].ready);
+
+    assert_eq!(devices[1].id, "SIM-1");
+    assert_eq!(devices[1].state, "booted");
+    assert!(!devices[1].ready);
+    assert_eq!(devices[1].transport.as_deref(), Some("simulator"));
+    assert!(devices[1]
+        .recovery_hint
+        .as_deref()
+        .is_some_and(|h| h.contains("phone wda start --simulator")));
+
+    let _unused: SimulatorDevice = sims[0].clone();
+}
+
+#[test]
+fn wda_port_lock_serializes_same_port_and_refuses_symlinks() {
+    use crate::wda::{wda_port_lock_path, WdaPortLock};
+    use std::sync::{Arc, Barrier};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let wda_dir = tmp.path().join("wda");
+
+    // First lock on port 8100 succeeds; second on same port fails fast with port_busy.
+    let lock_8100 = WdaPortLock::acquire(&wda_dir, 8100).expect("acquire lock 8100");
+    assert_eq!(lock_8100.path(), wda_port_lock_path(&wda_dir, 8100));
+
+    let err = WdaPortLock::acquire(&wda_dir, 8100).expect_err("duplicate port lock must fail");
+    assert_eq!(err.code, "port_busy");
+
+    // A different port is unaffected and acquires cleanly.
+    let lock_8101 = WdaPortLock::acquire(&wda_dir, 8101).expect("acquire lock 8101");
+    drop(lock_8101);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir_mode = std::fs::metadata(&wda_dir)
+            .expect("dir meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        let lock_mode = std::fs::metadata(lock_8100.path())
+            .expect("lock meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(lock_mode, 0o600);
+
+        let outside = tmp.path().join("outside.lock");
+        std::fs::write(&outside, b"outside").expect("write outside");
+        symlink(&outside, wda_port_lock_path(&wda_dir, 8199)).expect("symlink lock");
+        let sym_err =
+            WdaPortLock::acquire(&wda_dir, 8199).expect_err("symlinked port lock must fail");
+        assert_eq!(sym_err.code, "unsafe_path");
+    }
+
+    // Releasing lock 8100 allows a subsequent acquire.
+    drop(lock_8100);
+    assert!(!wda_port_lock_path(&wda_dir, 8100).exists());
+    let reacquired = WdaPortLock::acquire(&wda_dir, 8100).expect("reacquire after drop");
+    drop(reacquired);
+
+    // Concurrent racers on the same port produce exactly one winner and all others port_busy.
+    let barrier = Arc::new(Barrier::new(4));
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let dir = wda_dir.clone();
+        let b = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            b.wait();
+            match WdaPortLock::acquire(&dir, 8122) {
+                Ok(guard) => {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    drop(guard);
+                    Ok(())
+                }
+                Err(e) => Err(e.code.clone()),
+            }
+        }));
+    }
+    let mut winners = 0usize;
+    let mut busy = 0usize;
+    for h in handles {
+        match h.join().expect("thread join") {
+            Ok(()) => winners += 1,
+            Err(code) => {
+                assert_eq!(code, "port_busy");
+                busy += 1;
+            }
+        }
+    }
+    assert_eq!(winners, 1);
+    assert_eq!(busy, 3);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn devices_subcommands_and_snapshot_screenshot_cli_parsing() {
+    assert_eq!(
+        parse_args(&s(&["devices", "rename", "00008110-001A", "work"]))
+            .expect("devices rename")
+            .command,
+        Command::Devices(DevicesAction::Rename {
+            target: "00008110-001A".to_string(),
+            alias: Some("work".to_string()),
+        })
+    );
+    assert_eq!(
+        parse_args(&s(&["devices", "name", "emulator-5554", "pixel"]))
+            .expect("devices name alias")
+            .command,
+        Command::Devices(DevicesAction::Rename {
+            target: "emulator-5554".to_string(),
+            alias: Some("pixel".to_string()),
+        })
+    );
+    assert_eq!(
+        parse_args(&s(&["devices", "rename", "work", "--clear"]))
+            .expect("devices rename --clear")
+            .command,
+        Command::Devices(DevicesAction::Rename {
+            target: "work".to_string(),
+            alias: None,
+        })
+    );
+    assert_eq!(
+        parse_args(&s(&["devices", "rename", "--clear", "work"]))
+            .expect("devices rename --clear before target")
+            .command,
+        Command::Devices(DevicesAction::Rename {
+            target: "work".to_string(),
+            alias: None,
+        })
+    );
+    assert_eq!(
+        parse_args(&s(&["devices", "unname", "work"]))
+            .expect("devices unname")
+            .command,
+        Command::Devices(DevicesAction::Unname {
+            target: "work".to_string(),
+        })
+    );
+    assert_eq!(
+        parse_args(&s(&["devices", "wifi"]))
+            .expect("devices wifi")
+            .command,
+        Command::Devices(DevicesAction::Wifi { target: None })
+    );
+    assert_eq!(
+        parse_args(&s(&["devices", "enable-wifi", "work"]))
+            .expect("devices enable-wifi")
+            .command,
+        Command::Devices(DevicesAction::Wifi {
+            target: Some("work".to_string()),
+        })
+    );
+
+    assert_eq!(
+        parse_args(&s(&["snapshot", "--screenshot"]))
+            .expect("snapshot --screenshot")
+            .command,
+        Command::Snapshot {
+            interactive: false,
+            screenshot: Some(SnapshotScreenshotSpec {
+                path: None,
+                base64: false,
+            }),
+        }
+    );
+    assert_eq!(
+        parse_args(&s(&["snapshot", "--screenshot", "out.png", "-i"]))
+            .expect("snapshot --screenshot out.png -i")
+            .command,
+        Command::Snapshot {
+            interactive: true,
+            screenshot: Some(SnapshotScreenshotSpec {
+                path: Some("out.png".to_string()),
+                base64: false,
+            }),
+        }
+    );
+    assert_eq!(
+        parse_args(&s(&["snapshot", "--screenshot", "-i", "--base64"]))
+            .expect("snapshot --screenshot -i --base64")
+            .command,
+        Command::Snapshot {
+            interactive: true,
+            screenshot: Some(SnapshotScreenshotSpec {
+                path: None,
+                base64: true,
+            }),
+        }
+    );
+    assert_eq!(
+        parse_args(&s(&["snapshot", "--screenshot=shot.png", "--base64"]))
+            .expect("snapshot --screenshot=shot.png --base64")
+            .command,
+        Command::Snapshot {
+            interactive: false,
+            screenshot: Some(SnapshotScreenshotSpec {
+                path: Some("shot.png".to_string()),
+                base64: true,
+            }),
+        }
+    );
+    assert_eq!(
+        parse_args(&s(&["read", "-i", "--screenshot", "./read.png"]))
+            .expect("read --screenshot")
+            .command,
+        Command::Read {
+            interactive: true,
+            screenshot: Some(SnapshotScreenshotSpec {
+                path: Some("./read.png".to_string()),
+                base64: false,
+            }),
+        }
+    );
+    let snap_global = parse_args(&s(&["snapshot", "--screenshot", "-d", "work", "--json"]))
+        .expect("snapshot --screenshot followed by global flags");
+    assert_eq!(snap_global.global.device.as_deref(), Some("work"));
+    assert!(snap_global.global.json);
+    assert_eq!(
+        snap_global.command,
+        Command::Snapshot {
+            interactive: false,
+            screenshot: Some(SnapshotScreenshotSpec {
+                path: None,
+                base64: false,
+            }),
+        }
+    );
+
+    for bad in [
+        vec!["devices", "unknown-sub"],
+        vec!["devices", "rename"],
+        vec!["devices", "rename", "onlyone"],
+        vec!["devices", "rename", "a", "b", "--clear"],
+        vec!["devices", "unname"],
+        vec!["devices", "wifi", "a", "b"],
+        vec!["snapshot", "--base64"],
+        vec!["read", "--base64"],
+        vec!["snapshot", "--screenshot", "--screenshot"],
+        vec!["snapshot", "--screenshot="],
+        vec!["snapshot", "--screenshot", "   "],
+    ] {
+        let err = parse_args(&s(&bad)).expect_err(&format!("should reject {bad:?}"));
+        assert_eq!(err.exit_code, EXIT_BAD_REQUEST);
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn wda_responder_identity_port_ownership_and_backend_discovery_rejection() {
+    use crate::backend::resolve_discovered_wda_endpoint;
+    use crate::wda::{
+        extract_simulator_udid_from_command, extract_simulator_udid_from_env_line,
+        status_indicates_simulator, verify_port_listeners, verify_wda_status_matches_target,
+        ManagedWdaState, PortListener,
+    };
+    use lusor_drivers::wda::WdaStatus;
+
+    let sim_state = ManagedWdaState {
+        instance_id: "wda-sim-1".to_string(),
+        supervisor_pid: 5001,
+        supervisor_started_at: Some("Sat Dec 26 18:10:00 2026".to_string()),
+        xcodebuild_pid: Some(5002),
+        xcodebuild_started_at: Some("Sat Dec 26 18:10:01 2026".to_string()),
+        runner_instance_id: Some("runner-sim-a".to_string()),
+        mode: "simulator".to_string(),
+        udid: "SIM-AAAA-1111".to_string(),
+        port: 8100,
+        remote_port: 8100,
+        wda_url: "http://127.0.0.1:8100".to_string(),
+        team: None,
+        bundle_id: Some("ai.lusor.driver.UITests.xctrunner".to_string()),
+        derived_data: "/tmp/wda/derived/simulator".to_string(),
+        log_path: None,
+        started_at_unix_ms: 1_700_000_000_000,
+    };
+
+    let primary_sim_status = WdaStatus {
+        ready: true,
+        session_id: Some("sess-a".to_string()),
+        model: Some("iPhone Simulator".to_string()),
+        ios_version: Some("26.5".to_string()),
+        udid: Some("SIM-AAAA-1111".to_string()),
+        runner_instance_id: Some("runner-sim-a".to_string()),
+        screen_bounds: None,
+        raw: json!({
+            "value": {
+                "ready": true,
+                "ios": {
+                    "simulatorVersion": "26.5",
+                    "runnerInstanceId": "runner-sim-a"
+                }
+            }
+        }),
+    };
+    assert_eq!(status_indicates_simulator(&primary_sim_status), Some(true));
+    verify_wda_status_matches_target(
+        &primary_sim_status,
+        "SIM-AAAA-1111",
+        true,
+        Some("runner-sim-a"),
+        None,
+    )
+    .expect("matching simulator status");
+
+    // Responder reporting another simulator UDID must be rejected in readiness check.
+    let foreign_sim_status = WdaStatus {
+        udid: Some("SIM-BBBB-2222".to_string()),
+        ..primary_sim_status.clone()
+    };
+    let udid_err =
+        verify_wda_status_matches_target(&foreign_sim_status, "SIM-AAAA-1111", true, None, None)
+            .expect_err("UDID mismatch must fail");
+    assert!(udid_err.contains("SIM-BBBB-2222"));
+
+    // Responder reporting a different runnerInstanceId must be rejected.
+    let other_runner = WdaStatus {
+        runner_instance_id: Some("runner-sim-b".to_string()),
+        ..primary_sim_status.clone()
+    };
+    let runner_err = verify_wda_status_matches_target(
+        &other_runner,
+        "SIM-AAAA-1111",
+        true,
+        Some("runner-sim-a"),
+        None,
+    )
+    .expect_err("runnerInstanceId mismatch must fail");
+    assert!(runner_err.contains("runner-sim-b"));
+
+    // Physical device responder must be rejected when simulator was expected, and vice versa.
+    let device_status = WdaStatus {
+        ready: true,
+        session_id: None,
+        model: Some("iphone".to_string()),
+        ios_version: Some("26.6.2".to_string()),
+        udid: None,
+        runner_instance_id: Some("runner-dev-1".to_string()),
+        screen_bounds: None,
+        raw: json!({
+            "value": {
+                "ready": true,
+                "ios": { "runnerInstanceId": "runner-dev-1" },
+                "build": { "productBundleIdentifier": "ai.lusor.wda.TEAM1.UITests.xctrunner" }
+            }
+        }),
+    };
+    assert_eq!(status_indicates_simulator(&device_status), Some(false));
+    verify_wda_status_matches_target(&device_status, "SIM-AAAA-1111", true, None, None)
+        .expect_err("device responder must be rejected for simulator target");
+    verify_wda_status_matches_target(&primary_sim_status, "00008120-DEV", false, None, None)
+        .expect_err("simulator responder must be rejected for device target");
+    verify_wda_status_matches_target(
+        &device_status,
+        "00008120-DEV",
+        false,
+        Some("runner-dev-1"),
+        Some("ai.lusor.wda.OTHER.UITests.xctrunner"),
+    )
+    .expect_err("device bundle mismatch must fail");
+
+    // Backend discovery: matching verified managed endpoint uses verified identity.
+    let ep_ok = resolve_discovered_wda_endpoint(
+        "http://127.0.0.1:8100",
+        primary_sim_status.clone(),
+        Some(&sim_state),
+        true,
+        true,
+    )
+    .expect("verified managed endpoint");
+    assert!(ep_ok.managed);
+    assert_eq!(ep_ok.id, "SIM-AAAA-1111");
+    assert_eq!(ep_ok.managed_mode.as_deref(), Some("simulator"));
+
+    // Backend discovery: when responder UDID disagrees with stale state UDID, never prefer
+    // stale state UDID. On default URL it falls back to unmanaged live UDID; on non-default port
+    // it is rejected completely.
+    let ep_default_mismatch = resolve_discovered_wda_endpoint(
+        "http://127.0.0.1:8100",
+        foreign_sim_status.clone(),
+        Some(&sim_state),
+        true,
+        true,
+    )
+    .expect("default URL unmanaged fallback");
+    assert!(!ep_default_mismatch.managed);
+    assert_eq!(ep_default_mismatch.id, "SIM-BBBB-2222");
+    assert!(ep_default_mismatch.managed_mode.is_none());
+
+    let ep_custom_mismatch = resolve_discovered_wda_endpoint(
+        "http://127.0.0.1:18100",
+        foreign_sim_status,
+        Some(&sim_state),
+        true,
+        false,
+    );
+    assert!(ep_custom_mismatch.is_none());
+
+    // Backend discovery: failed ownership verification also rejects managed binding.
+    let ep_unowned = resolve_discovered_wda_endpoint(
+        "http://127.0.0.1:18100",
+        primary_sim_status,
+        Some(&sim_state),
+        false,
+        false,
+    );
+    assert!(ep_unowned.is_none());
+
+    // Simulator UDID extraction from CoreSimulator path and ps eww env line.
+    assert_eq!(
+        extract_simulator_udid_from_command(
+            "/Users/dev/Library/Developer/CoreSimulator/Devices/SIM-AAAA-1111/data/Containers/Bundle/Application/1234/WebDriverAgentRunner-Runner.app/WebDriverAgentRunner-Runner"
+        )
+        .as_deref(),
+        Some("SIM-AAAA-1111")
+    );
+    assert_eq!(
+        extract_simulator_udid_from_env_line(
+            "WebDriverAgentRunner-Runner PATH=/usr/bin SIMULATOR_UDID=SIM-AAAA-1111 USE_PORT=8100"
+        )
+        .as_deref(),
+        Some("SIM-AAAA-1111")
+    );
+
+    // Port ownership checks for simulator and physical device launches.
+    verify_port_listeners(&sim_state, &[]).expect_err("empty listeners must fail");
+    verify_port_listeners(
+        &sim_state,
+        &[PortListener {
+            pid: 9901,
+            command: "/Users/dev/Library/Developer/CoreSimulator/Devices/SIM-AAAA-1111/data/WebDriverAgentRunner-Runner".to_string(),
+            simulator_udid: Some("SIM-AAAA-1111".to_string()),
+        }],
+    )
+    .expect("matching simulator listener");
+    let wrong_sim = verify_port_listeners(
+        &sim_state,
+        &[PortListener {
+            pid: 9902,
+            command: "/Users/dev/Library/Developer/CoreSimulator/Devices/SIM-BBBB-2222/data/WebDriverAgentRunner-Runner".to_string(),
+            simulator_udid: Some("SIM-BBBB-2222".to_string()),
+        }],
+    )
+    .expect_err("other simulator owning port must fail");
+    assert!(wrong_sim.contains("SIM-BBBB-2222"));
+    verify_port_listeners(
+        &sim_state,
+        &[PortListener {
+            pid: 9903,
+            command: "/usr/bin/python3 -m http.server 8100".to_string(),
+            simulator_udid: None,
+        }],
+    )
+    .expect_err("unrelated listener must fail");
+
+    let dev_state = ManagedWdaState {
+        mode: "device".to_string(),
+        udid: "00008120-DEV".to_string(),
+        ..sim_state
+    };
+    verify_port_listeners(
+        &dev_state,
+        &[PortListener {
+            pid: 5001,
+            command: "phone wda __serve --port 8100 --instance-id wda-sim-1".to_string(),
+            simulator_udid: None,
+        }],
+    )
+    .expect("supervisor owning device forward port");
+    verify_port_listeners(
+        &dev_state,
+        &[PortListener {
+            pid: 7777,
+            command: "phone wda __serve --port 8100 --instance-id wda-other".to_string(),
+            simulator_udid: None,
+        }],
+    )
+    .expect_err("different PID owning device port must fail");
+}
+
+#[test]
+fn wda_setup_command_timeout_kills_stalled_child_and_returns_timeout() {
+    use crate::wda::{run_command_output_with_timeout, TimedCommandError};
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    // Fast command succeeds with captured output.
+    let mut ok_cmd = Command::new("sh");
+    ok_cmd.args(["-c", "printf 'built-ok'"]);
+    let out = run_command_output_with_timeout(&mut ok_cmd, Some(Duration::from_secs(5)))
+        .expect("fast command should succeed");
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "built-ok");
+
+    // Stalled command (with a child sleep holding stdout open) times out promptly and is killed.
+    let started = Instant::now();
+    let mut slow_cmd = Command::new("sh");
+    slow_cmd.args(["-c", "echo compiling; sleep 30"]);
+    let err = run_command_output_with_timeout(&mut slow_cmd, Some(Duration::from_millis(200)))
+        .expect_err("stalled command must time out");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "timed-out child must be killed promptly, took {:?}",
+        started.elapsed()
+    );
+    match err {
+        TimedCommandError::TimedOut {
+            timeout, stdout, ..
+        } => {
+            assert_eq!(timeout, Duration::from_millis(200));
+            assert!(String::from_utf8_lossy(&stdout).contains("compiling"));
+        }
+        other => panic!("expected TimedOut, got {other:?}"),
+    }
+}
+
+#[test]
+fn wda_pid_start_time_identity_blocks_stale_state_pid_reuse() {
+    use crate::wda::{
+        is_verified_supervisor_identity, is_verified_xcodebuild_identity,
+        parse_ps_lstart_and_command, ManagedWdaState,
+    };
+
+    let parsed = parse_ps_lstart_and_command(
+        "Sat Dec  6 18:00:00 2026 /usr/local/bin/phone wda start --foreground --port 8100",
+    )
+    .expect("parse ps output");
+    assert_eq!(
+        parsed.started_at.as_deref(),
+        Some("Sat Dec 6 18:00:00 2026")
+    );
+    assert_eq!(
+        parsed.command,
+        "/usr/local/bin/phone wda start --foreground --port 8100"
+    );
+
+    let state = ManagedWdaState {
+        instance_id: "wda-999-1-abcd".to_string(),
+        supervisor_pid: 4242,
+        supervisor_started_at: Some("Sat Dec  6 18:00:00 2026".to_string()),
+        xcodebuild_pid: Some(4343),
+        xcodebuild_started_at: Some("Sat Dec  6 18:00:01 2026".to_string()),
+        runner_instance_id: None,
+        mode: "device".to_string(),
+        udid: "00008110-001A2B3C".to_string(),
+        port: 8100,
+        remote_port: 8100,
+        wda_url: "http://127.0.0.1:8100".to_string(),
+        team: Some("AB12CD34EF".to_string()),
+        bundle_id: Some("ai.lusor.wda.AB12CD34EF.UITests.xctrunner".to_string()),
+        derived_data: "/tmp/dd/device-AB12CD34EF".to_string(),
+        log_path: None,
+        started_at_unix_ms: 1_700_000_000_000,
+    };
+
+    // Matching argv + matching start time (even with normalized spacing) passes.
+    assert!(is_verified_supervisor_identity(
+        "phone wda start --foreground --port 8100",
+        Some("Sat Dec 6 18:00:00 2026"),
+        &state
+    ));
+    assert!(is_verified_xcodebuild_identity(
+        "xcodebuild test-without-building -destination id=00008110-001A2B3C",
+        Some("Sat Dec 6 18:00:01 2026"),
+        &state
+    ));
+
+    // Reused PID with identical foreground/xcodebuild argv but newer start time MUST fail.
+    assert!(!is_verified_supervisor_identity(
+        "phone wda start --foreground --port 8100",
+        Some("Sat Dec 6 19:30:00 2026"),
+        &state
+    ));
+    assert!(!is_verified_xcodebuild_identity(
+        "xcodebuild test-without-building -destination id=00008110-001A2B3C",
+        Some("Sat Dec 6 19:30:01 2026"),
+        &state
+    ));
+
+    // Missing live start time or missing recorded start time on foreground/xcodebuild fails closed.
+    assert!(!is_verified_supervisor_identity(
+        "phone wda start --foreground --port 8100",
+        None,
+        &state
+    ));
+    assert!(!is_verified_xcodebuild_identity(
+        "xcodebuild test-without-building -destination id=00008110-001A2B3C",
+        None,
+        &state
+    ));
+    let no_start_state = ManagedWdaState {
+        supervisor_started_at: None,
+        xcodebuild_started_at: None,
+        ..state.clone()
+    };
+    assert!(!is_verified_supervisor_identity(
+        "phone wda start --foreground --port 8100",
+        Some("Sat Dec 6 18:00:00 2026"),
+        &no_start_state
+    ));
+    assert!(!is_verified_xcodebuild_identity(
+        "xcodebuild test-without-building -destination id=00008110-001A2B3C",
+        Some("Sat Dec 6 18:00:01 2026"),
+        &no_start_state
+    ));
+    // Background __serve with matching instance-id + matching start time passes; mismatched fails.
+    assert!(is_verified_supervisor_identity(
+        "/usr/local/bin/phone wda __serve --port 8100 --instance-id wda-999-1-abcd",
+        Some("Sat Dec 6 18:00:00 2026"),
+        &state
+    ));
+    assert!(!is_verified_supervisor_identity(
+        "/usr/local/bin/phone wda __serve --port 8100 --instance-id wda-999-1-abcd",
+        Some("Sat Dec 6 19:30:00 2026"),
+        &state
+    ));
+}
+
+#[test]
+fn wda_derived_data_rejects_symlink_before_cache_hit() {
+    use crate::wda::{
+        check_derived_data_cache, validate_managed_derived_data_dir, WdaBuildStamp, WDA_SCHEME_NAME,
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let derived_root = tmp.path().join("derived");
+    std::fs::create_dir_all(&derived_root).expect("mkdir derived root");
+
+    let stamp = WdaBuildStamp {
+        mode: "simulator".to_string(),
+        source_path: "/tmp/src".to_string(),
+        source_stamp: "git:abc".to_string(),
+        team: None,
+        bundle_prefix: None,
+        runner_bundle_id: "ai.lusor.driver.UITests.xctrunner".to_string(),
+    };
+    let stamp_json = serde_json::to_string_pretty(&stamp).expect("encode stamp");
+
+    // Populate a valid real DerivedData directory outside derived_root and one inside it.
+    let populate = |dir: &std::path::Path| {
+        let products = dir.join("Build").join("Products");
+        let app = products
+            .join("Debug-iphonesimulator")
+            .join(format!("{WDA_SCHEME_NAME}-Runner.app"));
+        std::fs::create_dir_all(&app).expect("mkdir app");
+        std::fs::write(products.join("WebDriverAgentRunner.xctestrun"), b"plist")
+            .expect("write xctestrun");
+        std::fs::write(dir.join(".phone-cli-wda-build.json"), &stamp_json).expect("write stamp");
+    };
+
+    let real_dd = derived_root.join("simulator");
+    populate(&real_dd);
+    assert!(
+        check_derived_data_cache(&derived_root, &real_dd, &stamp)
+            .expect("valid real cache must succeed"),
+        "real non-symlink DerivedData should hit cache"
+    );
+
+    // Path outside managed derived root is rejected.
+    let outside_dd = tmp.path().join("outside-dd");
+    populate(&outside_dd);
+    let outside_err = validate_managed_derived_data_dir(&derived_root, &outside_dd)
+        .expect_err("derivedData outside root must fail");
+    assert_eq!(outside_err.code, "unsafe_path");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        // Symlinked DerivedData pointing to a valid build must be rejected BEFORE cache hit.
+        let sym_dd = derived_root.join("simulator-link");
+        symlink(&outside_dd, &sym_dd).expect("symlink derivedData");
+        let sym_err = check_derived_data_cache(&derived_root, &sym_dd, &stamp)
+            .expect_err("symlinked DerivedData must be rejected before cache hit");
+        assert_eq!(sym_err.code, "unsafe_path");
+
+        // Symlinked build stamp inside a real DerivedData must also be rejected before cache hit.
+        let bad_stamp_dd = derived_root.join("simulator-bad-stamp");
+        let products = bad_stamp_dd.join("Build").join("Products");
+        let app = products
+            .join("Debug-iphonesimulator")
+            .join(format!("{WDA_SCHEME_NAME}-Runner.app"));
+        std::fs::create_dir_all(&app).expect("mkdir app");
+        std::fs::write(products.join("WebDriverAgentRunner.xctestrun"), b"plist")
+            .expect("write xctestrun");
+        symlink(
+            outside_dd.join(".phone-cli-wda-build.json"),
+            bad_stamp_dd.join(".phone-cli-wda-build.json"),
+        )
+        .expect("symlink stamp");
+        let stamp_err = check_derived_data_cache(&derived_root, &bad_stamp_dd, &stamp)
+            .expect_err("symlinked build stamp must be rejected before cache hit");
+        assert_eq!(stamp_err.code, "unsafe_path");
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn device_aliases_validation_normalization_persistence_and_symlinks() {
+    use crate::device_aliases::{
+        canonical_device_key, load_device_registry, save_device_registry, validate_device_alias,
+        DeviceRegistry,
+    };
+
+    // Validation bounds & control characters.
+    assert_eq!(validate_device_alias("  My Phone  ").unwrap(), "My Phone");
+    assert!(validate_device_alias(&"a".repeat(64)).is_ok());
+    assert!(validate_device_alias(&"a".repeat(65)).is_err());
+    assert!(validate_device_alias("   ").is_err());
+    assert!(validate_device_alias("bad\nname").is_err());
+    assert!(validate_device_alias("bad\0name").is_err());
+    assert!(validate_device_alias("bad\tname").is_err());
+
+    // Physical iOS UDIDs normalize (strip hyphens, uppercase); Android & cloud IDs stay exact.
+    assert_eq!(
+        canonical_device_key("00008110-001a2b3c4d5e001e"),
+        "00008110001A2B3C4D5E001E"
+    );
+    assert_eq!(
+        canonical_device_key("00008110001A2B3C4D5E001E"),
+        "00008110001A2B3C4D5E001E"
+    );
+    assert_eq!(canonical_device_key("emulator-5554"), "emulator-5554");
+    assert_eq!(canonical_device_key("R5CW123456A"), "R5CW123456A");
+    assert_eq!(canonical_device_key("dev_cloud-9AbC"), "dev_cloud-9AbC");
+
+    let mut reg = DeviceRegistry::default();
+    reg.set_alias("00008110-001A2B3C4D5E001E", "work")
+        .expect("set iOS alias");
+    assert_eq!(reg.alias_for("00008110001a2b3c4d5e001e"), Some("work"));
+    assert_eq!(reg.alias_for("00008110-001A2B3C4D5E001E"), Some("work"));
+
+    // Duplicate case-insensitive alias on another device is rejected.
+    let dup = reg
+        .set_alias("emulator-5554", "WORK")
+        .expect_err("duplicate alias must fail");
+    assert_eq!(dup.code, "duplicate_alias");
+    assert_eq!(dup.exit_code, EXIT_BAD_REQUEST);
+
+    // Updating same device's alias casing succeeds.
+    reg.set_alias("00008110001a2b3c4d5e001e", "Work")
+        .expect("updating same device alias");
+    assert_eq!(reg.alias_for("00008110-001A2B3C4D5E001E"), Some("Work"));
+    assert_eq!(reg.devices.len(), 1);
+
+    // Wi-Fi enabled flag survives clearing alias.
+    assert!(reg.mark_wifi_enabled("00008110-001A2B3C4D5E001E"));
+    assert!(!reg.mark_wifi_enabled("00008110001a2b3c4d5e001e"));
+    assert!(reg.is_wifi_enabled("00008110001a2b3c4d5e001e"));
+    let cleared = reg.clear_alias("work").expect("clear by alias");
+    assert_eq!(cleared.alias.as_deref(), Some("Work"));
+    assert!(reg.alias_for("00008110-001A2B3C4D5E001E").is_none());
+    assert!(reg.is_wifi_enabled("00008110-001A2B3C4D5E001E"));
+
+    // Clearing alias on an entry without wifi_enabled removes the record cleanly.
+    reg.set_alias("emulator-5554", "pixel")
+        .expect("set android alias");
+    assert!(reg.clear_alias("emulator-5554").is_some());
+    assert!(reg.entry_for("emulator-5554").is_none());
+
+    // Atomic save/load with 0700 dir and 0600 file permissions.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let store_dir = tmp.path().join("state");
+    let store_file = store_dir.join("devices.json");
+    reg.set_alias("00008110-001A2B3C4D5E001E", "primary")
+        .expect("re-set alias");
+    save_device_registry(&store_file, &reg).expect("save registry");
+
+    let loaded = load_device_registry(&store_file).expect("load registry");
+    assert_eq!(loaded, reg);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir_mode = std::fs::metadata(&store_dir)
+            .expect("dir meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        let file_mode = std::fs::metadata(&store_file)
+            .expect("file meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
+
+        let outside = tmp.path().join("outside.json");
+        std::fs::write(&outside, "{}\n").expect("write outside");
+        let link_file = store_dir.join("link-devices.json");
+        symlink(&outside, &link_file).expect("symlink file");
+        assert_eq!(
+            load_device_registry(&link_file).unwrap_err().code,
+            "unsafe_path"
+        );
+        assert_eq!(
+            save_device_registry(&link_file, &reg).unwrap_err().code,
+            "unsafe_path"
+        );
+
+        let link_dir = tmp.path().join("link-dir");
+        symlink(&store_dir, &link_dir).expect("symlink dir");
+        let under_link = link_dir.join("devices.json");
+        assert_eq!(
+            load_device_registry(&under_link).unwrap_err().code,
+            "unsafe_path"
+        );
+        assert_eq!(
+            save_device_registry(&under_link, &reg).unwrap_err().code,
+            "unsafe_path"
+        );
+    }
+}
+
+#[test]
+fn device_query_resolution_priority_and_ambiguity() {
+    use crate::device_aliases::{
+        resolve_device_query, DeviceLookup, DeviceRegistry, ResolvableDevice,
+    };
+
+    let mut reg = DeviceRegistry::default();
+    reg.set_alias("00008110-001A2B3C4D5E001E", "work")
+        .expect("alias work");
+    reg.set_alias("dev_offline_1", "offline-cloud")
+        .expect("alias offline");
+
+    let live = vec![
+        ResolvableDevice {
+            id: "00008110-001A2B3C4D5E001E".to_string(),
+            name: Some("Alex's iPhone".to_string()),
+            model: Some("iPhone17,1".to_string()),
+            is_ios: true,
+        },
+        ResolvableDevice {
+            id: "00008120-0099887766554433".to_string(),
+            name: Some("iPhone".to_string()),
+            model: Some("iPhone16,2".to_string()),
+            is_ios: true,
+        },
+        ResolvableDevice {
+            id: "00008120-0011223344556677".to_string(),
+            name: Some("iPhone".to_string()),
+            model: Some("iPhone15,4".to_string()),
+            is_ios: true,
+        },
+        ResolvableDevice {
+            id: "emulator-5554".to_string(),
+            name: Some("Pixel 9".to_string()),
+            model: Some("sdk_gphone64_x86_64".to_string()),
+            is_ios: false,
+        },
+    ];
+
+    // Priority 1: exact ID / same_udid.
+    assert_eq!(
+        resolve_device_query("00008110001a2b3c4d5e001e", &live, &reg).unwrap(),
+        DeviceLookup::MatchedLive("00008110-001A2B3C4D5E001E".to_string())
+    );
+    // Priority 2: case-insensitive custom alias.
+    assert_eq!(
+        resolve_device_query("WORK", &live, &reg).unwrap(),
+        DeviceLookup::MatchedLive("00008110-001A2B3C4D5E001E".to_string())
+    );
+    assert_eq!(
+        resolve_device_query("offline-cloud", &live, &reg).unwrap(),
+        DeviceLookup::MatchedStoredAlias {
+            alias: "offline-cloud".to_string(),
+            id: "dev_offline_1".to_string(),
+        }
+    );
+    // Priority 3: case-insensitive unique real display name.
+    assert_eq!(
+        resolve_device_query("alex's iphone", &live, &reg).unwrap(),
+        DeviceLookup::MatchedLive("00008110-001A2B3C4D5E001E".to_string())
+    );
+    assert_eq!(
+        resolve_device_query("pixel 9", &live, &reg).unwrap(),
+        DeviceLookup::MatchedLive("emulator-5554".to_string())
+    );
+    // Ambiguous display name returns exit-2 ambiguous_device listing both IDs.
+    let amb = resolve_device_query("iphone", &live, &reg).unwrap_err();
+    assert_eq!(amb.code, "ambiguous_device");
+    assert_eq!(amb.exit_code, EXIT_BAD_REQUEST);
+    assert!(amb.message.contains("00008120-0099887766554433"));
+    assert!(amb.message.contains("00008120-0011223344556677"));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn ios_summary_enrichment_compact_formatting_and_smart_default_selection() {
+    use crate::backend::{
+        attach_device_aliases, format_devices_compact, select_default_local_device, UnifiedDevice,
+    };
+    use crate::device_aliases::DeviceRegistry;
+    use crate::ios_native::ios_device_from_summary_for_os;
+    use lusor_ios_native::{DeviceConnection, DeviceSummary};
+
+    let ios27 = DeviceSummary {
+        udid: "00008110-001A2B3C4D5E001E".to_string(),
+        device_id: 1,
+        connection: DeviceConnection::Usb,
+        name: Some("Alex's iPhone".to_string()),
+        model: Some("iPhone17,1".to_string()),
+        ios_version: Some("27.2.1".to_string()),
+        ios_supported: Some(true),
+        paired: true,
+        developer_mode: Some(true),
+    };
+    let ios26 = DeviceSummary {
+        udid: "00008120-0099887766554433".to_string(),
+        device_id: 2,
+        connection: DeviceConnection::Usb,
+        name: Some("Lab iPhone".to_string()),
+        model: Some("iPhone16,2".to_string()),
+        ios_version: Some("26.6.2".to_string()),
+        ios_supported: Some(false),
+        paired: true,
+        developer_mode: Some(true),
+    };
+
+    let dev27 = UnifiedDevice::from_ios(ios_device_from_summary_for_os(&ios27, true));
+    let dev26 = UnifiedDevice::from_ios(ios_device_from_summary_for_os(&ios26, true));
+    assert!(dev27.ready);
+    assert_eq!(dev27.state, "ready");
+    assert_eq!(dev27.name.as_deref(), Some("Alex's iPhone"));
+    assert_eq!(dev27.ios_version.as_deref(), Some("27.2.1"));
+
+    assert!(!dev26.ready);
+    assert_eq!(dev26.state, "ios 26.6.2 (run phone wda start)");
+    assert_eq!(dev26.name.as_deref(), Some("Lab iPhone"));
+    assert!(dev26
+        .recovery_hint
+        .as_deref()
+        .is_some_and(|h| h.contains("phone wda start")));
+
+    let mut reg = DeviceRegistry::default();
+    reg.set_alias("00008110-001A2B3C4D5E001E", "main")
+        .expect("alias main");
+    let mut mixed = vec![dev26.clone(), dev27.clone()];
+    attach_device_aliases(&mut mixed, &reg);
+
+    let compact = format_devices_compact(&mixed);
+    assert!(compact.contains("main [Alex's iPhone] (iOS 27.2.1)"));
+    assert!(compact.contains("Lab iPhone (iOS 26.6.2)"));
+    assert!(compact.contains("ios 26.6.2 (run phone wda start)"));
+    assert!(!compact.contains("  -  "));
+
+    // Smart default selection: 1 ready + 1 pre-iOS 27 -> auto-selects sole ready device.
+    let picked = select_default_local_device(&mixed).expect("sole ready device auto-selected");
+    assert_eq!(picked.id, "00008110-001A2B3C4D5E001E");
+
+    // 2 ready devices -> device_required with friendly names/aliases and IDs.
+    let mut ready_android = UnifiedDevice {
+        id: "emulator-5554".to_string(),
+        platform: "android",
+        state: "device".to_string(),
+        transport: Some("emulator".to_string()),
+        name: Some("Pixel 9".to_string()),
+        alias: Some("test-pixel".to_string()),
+        model: Some("Pixel 9".to_string()),
+        ios_version: None,
+        driver: "adb".to_string(),
+        ready: true,
+        recovery_hint: None,
+    };
+    let two_ready = vec![mixed[1].clone(), ready_android.clone()];
+    let req_err = select_default_local_device(&two_ready).unwrap_err();
+    assert_eq!(req_err.code, "device_required");
+    assert_eq!(req_err.exit_code, EXIT_BAD_REQUEST);
+    assert!(req_err.message.contains("main [Alex's iPhone]"));
+    assert!(req_err.message.contains("test-pixel [Pixel 9]"));
+
+    // 0 ready devices + 1 pre-iOS 27 -> actionable error naming device & `phone wda start`.
+    let only_pre27 = vec![dev26.clone()];
+    let unavail = select_default_local_device(&only_pre27).unwrap_err();
+    assert_eq!(unavail.code, "device_unavailable");
+    assert!(unavail.message.contains("Lab iPhone"));
+    assert!(unavail
+        .hint
+        .as_deref()
+        .is_some_and(|h| h.contains("phone wda start")));
+
+    // 0 ready devices + unauthorized Android + pre-iOS 27 -> names both and includes hints.
+    ready_android.ready = false;
+    ready_android.state = "unauthorized".to_string();
+    ready_android.recovery_hint = Some("Accept USB debugging prompt.".to_string());
+    let none_ready = vec![dev26, ready_android];
+    let multi_unavail = select_default_local_device(&none_ready).unwrap_err();
+    assert_eq!(multi_unavail.code, "device_unavailable");
+    assert!(multi_unavail.message.contains("Lab iPhone"));
+    assert!(multi_unavail.message.contains("test-pixel [Pixel 9]"));
+    assert!(multi_unavail
+        .hint
+        .as_deref()
+        .is_some_and(|h| h.contains("phone wda start") && h.contains("USB debugging")));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn snapshot_screenshot_attachment_png_dimensions_and_mcp_image_content() {
+    use crate::backend::{attach_snapshot_screenshot, format_snapshot_output, png_dimensions};
+
+    // Valid minimal 320x640 PNG header + IHDR chunk.
+    let mut fake_png = Vec::new();
+    fake_png.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+    fake_png.extend_from_slice(&13u32.to_be_bytes());
+    fake_png.extend_from_slice(b"IHDR");
+    fake_png.extend_from_slice(&320u32.to_be_bytes());
+    fake_png.extend_from_slice(&640u32.to_be_bytes());
+    fake_png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+
+    assert_eq!(png_dimensions(&fake_png), Some((320, 640)));
+    assert_eq!(png_dimensions(b"not-a-png"), None);
+
+    let screen = SnapshotScreen {
+        seq: 4,
+        size: Some(ScreenSize::new(320, 640)),
+        app: Some("com.android.settings".to_string()),
+        elements: vec![InteractElement {
+            r#ref: Some("e0".to_string()),
+            frame: [10, 20, 100, 40],
+            text: Some("Wi-Fi".to_string()),
+            desc: None,
+            id: None,
+            class: "android.widget.Button".to_string(),
+            value: None,
+            range: None,
+            checked: None,
+            selected: None,
+            disabled: None,
+        }],
+        formatted: None,
+    };
+
+    // Explicit path writes PNG to disk and omits base64 when base64=false.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let shot_path = tmp.path().join("screen.png");
+    let shot_path_str = shot_path.to_string_lossy().into_owned();
+    let mut out_file = format_snapshot_output(&screen, false, OutputFormat::Compact, false);
+    attach_snapshot_screenshot(
+        &mut out_file,
+        screen.seq,
+        &fake_png,
+        &SnapshotScreenshotSpec {
+            path: Some(shot_path_str.clone()),
+            base64: false,
+        },
+    )
+    .expect("attach file screenshot");
+    assert_eq!(std::fs::read(&shot_path).expect("read png"), fake_png);
+    assert!(out_file.text.contains(&format!(
+        "screenshot: {shot_path_str} ({} bytes)",
+        fake_png.len()
+    )));
+    assert_eq!(out_file.json["screenshot"]["path"], shot_path_str);
+    assert_eq!(out_file.json["screenshot"]["mimeType"], "image/png");
+    assert_eq!(out_file.json["screenshot"]["bytes"], fake_png.len());
+    assert_eq!(out_file.json["screenshot"]["width"], 320);
+    assert_eq!(out_file.json["screenshot"]["height"], 640);
+    assert!(out_file.json["screenshot"].get("base64").is_none());
+
+    // base64=true with path=None writes no file and embeds base64.
+    let mut out_b64 = format_snapshot_output(&screen, false, OutputFormat::Markdown, true);
+    attach_snapshot_screenshot(
+        &mut out_b64,
+        screen.seq,
+        &fake_png,
+        &SnapshotScreenshotSpec {
+            path: None,
+            base64: true,
+        },
+    )
+    .expect("attach base64 screenshot");
+    let expected_b64 = encode_base64(&fake_png);
+    assert!(out_b64
+        .text
+        .contains(&format!("screenshot: {} bytes (base64)", fake_png.len())));
+    assert!(out_b64
+        .text
+        .contains(&format!("screenshot_base64: {expected_b64}")));
+    assert!(out_b64.json["screenshot"].get("path").is_none());
+    assert_eq!(out_b64.json["screenshot"]["base64"], expected_b64);
+    assert_eq!(out_b64.json["screenshot"]["width"], 320);
+    assert_eq!(out_b64.json["screenshot"]["height"], 640);
+
+    // Symlink target refusal.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let real = tmp.path().join("real.png");
+        std::fs::write(&real, b"old").expect("write real");
+        let link = tmp.path().join("link.png");
+        symlink(&real, &link).expect("symlink png");
+        let mut out_sym = format_snapshot_output(&screen, false, OutputFormat::Compact, false);
+        let err = attach_snapshot_screenshot(
+            &mut out_sym,
+            screen.seq,
+            &fake_png,
+            &SnapshotScreenshotSpec {
+                path: Some(link.to_string_lossy().into_owned()),
+                base64: false,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "unsafe_path");
+    }
+
+    // MCP tool schema exposes `screenshot` boolean on phone_snapshot and phone_read.
+    let defs = mcp_tool_definitions();
+    for tool_name in ["phone_snapshot", "phone_read"] {
+        let def = defs
+            .iter()
+            .find(|d| d.get("name").and_then(Value::as_str) == Some(tool_name))
+            .expect("tool def present");
+        assert_eq!(
+            def["inputSchema"]["properties"]["screenshot"]["type"],
+            "boolean"
+        );
+    }
+
+    // MCP parse + tools/call emits BOTH text and image content items when screenshot=true,
+    // and only text when screenshot is omitted or false.
+    let defaults = GlobalOptions::default();
+    let (_, parsed_shot) = parse_mcp_tool_call(
+        "phone_snapshot",
+        &json!({ "interactive": true, "screenshot": true }),
+        &defaults,
+    )
+    .expect("parse phone_snapshot with screenshot");
+    assert_eq!(
+        parsed_shot,
+        Command::Snapshot {
+            interactive: true,
+            screenshot: Some(SnapshotScreenshotSpec {
+                path: None,
+                base64: true,
+            }),
+        }
+    );
+
+    let fake_png_clone = fake_png.clone();
+    let screen_clone = screen.clone();
+    let mock_exec = |_g: &GlobalOptions,
+                     cmd: &Command|
+     -> Result<CommandOutput, crate::output::CliError> {
+        match cmd {
+            Command::Snapshot {
+                interactive,
+                screenshot,
+            } => {
+                let mut out = format_snapshot_output(
+                    &screen_clone,
+                    *interactive,
+                    OutputFormat::Compact,
+                    false,
+                );
+                if let Some(spec) = screenshot {
+                    attach_snapshot_screenshot(&mut out, screen_clone.seq, &fake_png_clone, spec)?;
+                }
+                Ok(out)
+            }
+            Command::Read {
+                interactive,
+                screenshot,
+            } => {
+                let mut out = format_snapshot_output(
+                    &screen_clone,
+                    *interactive,
+                    OutputFormat::Markdown,
+                    true,
+                );
+                if let Some(spec) = screenshot {
+                    attach_snapshot_screenshot(&mut out, screen_clone.seq, &fake_png_clone, spec)?;
+                }
+                Ok(out)
+            }
+            _ => Ok(CommandOutput::ok("ok", json!({}))),
+        }
+    };
+
+    let with_img = handle_jsonrpc_line(
+        r#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"phone_snapshot","arguments":{"screenshot":true}}}"#,
+        &defaults,
+        &mock_exec,
+    )
+    .expect("mcp snapshot with screenshot reply");
+    let content = with_img["result"]["content"]
+        .as_array()
+        .expect("content array");
+    assert_eq!(content.len(), 2);
+    assert_eq!(content[0]["type"], "text");
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["mimeType"], "image/png");
+    assert_eq!(content[1]["data"], expected_b64);
+
+    let read_with_img = handle_jsonrpc_line(
+        r#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"phone_read","arguments":{"screenshot":true}}}"#,
+        &defaults,
+        &mock_exec,
+    )
+    .expect("mcp read with screenshot reply");
+    let read_content = read_with_img["result"]["content"]
+        .as_array()
+        .expect("read content array");
+    assert_eq!(read_content.len(), 2);
+    assert_eq!(read_content[0]["type"], "text");
+    assert_eq!(read_content[1]["type"], "image");
+    assert_eq!(read_content[1]["data"], expected_b64);
+
+    let without_img = handle_jsonrpc_line(
+        r#"{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"phone_snapshot","arguments":{}}}"#,
+        &defaults,
+        &mock_exec,
+    )
+    .expect("mcp snapshot without screenshot reply");
+    let plain_content = without_img["result"]["content"]
+        .as_array()
+        .expect("plain content array");
+    assert_eq!(plain_content.len(), 1);
+    assert_eq!(plain_content[0]["type"], "text");
+}
+
+#[cfg(unix)]
+#[test]
+fn snapshot_screenshot_refuses_symlink_dir_and_target() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use crate::backend::attach_snapshot_screenshot;
+
+    let tmp = std::env::temp_dir().join(format!("phone-cli-snap-symlink-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let real_dir = tmp.join("real");
+    fs::create_dir_all(&real_dir).expect("create real dir");
+    let link_dir = tmp.join("link-dir");
+    symlink(&real_dir, &link_dir).expect("create dir symlink");
+
+    let target_file = tmp.join("real.png");
+    fs::write(&target_file, b"keep").expect("write real file");
+    let link_file = tmp.join("link.png");
+    symlink(&target_file, &link_file).expect("create file symlink");
+
+    let mut fake_png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    fake_png.extend_from_slice(&13u32.to_be_bytes());
+    fake_png.extend_from_slice(b"IHDR");
+    fake_png.extend_from_slice(&100u32.to_be_bytes());
+    fake_png.extend_from_slice(&200u32.to_be_bytes());
+    fake_png.extend_from_slice(&[8, 6, 0, 0, 0]);
+
+    let mut out1 = CommandOutput::ok("seq=1", json!({ "seq": 1 }));
+    let dir_err = attach_snapshot_screenshot(
+        &mut out1,
+        1,
+        &fake_png,
+        &SnapshotScreenshotSpec {
+            path: Some(link_dir.join("out.png").to_string_lossy().into_owned()),
+            base64: false,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(dir_err.code, "unsafe_path");
+
+    let mut out2 = CommandOutput::ok("seq=1", json!({ "seq": 1 }));
+    let file_err = attach_snapshot_screenshot(
+        &mut out2,
+        1,
+        &fake_png,
+        &SnapshotScreenshotSpec {
+            path: Some(link_file.to_string_lossy().into_owned()),
+            base64: false,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(file_err.code, "unsafe_path");
+    assert_eq!(fs::read(&target_file).expect("read kept"), b"keep");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn snapshot_screenshot_auto_named_no_clobber_and_symlink_refusal() {
+    use crate::backend::attach_snapshot_screenshot_in_dir;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let first_path = tmp.path().join("snapshot-seq-1.png");
+    let original = b"existing-screenshot-bytes";
+    std::fs::write(&first_path, original).expect("seed existing snapshot");
+
+    let mut fake_png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    fake_png.extend_from_slice(&13u32.to_be_bytes());
+    fake_png.extend_from_slice(b"IHDR");
+    fake_png.extend_from_slice(&120u32.to_be_bytes());
+    fake_png.extend_from_slice(&240u32.to_be_bytes());
+    fake_png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+
+    let mut out1 = CommandOutput::ok("seq=1", json!({ "seq": 1 }));
+    attach_snapshot_screenshot_in_dir(
+        &mut out1,
+        1,
+        &fake_png,
+        &SnapshotScreenshotSpec {
+            path: None,
+            base64: false,
+        },
+        tmp.path(),
+    )
+    .expect("auto-named screenshot should pick suffix -1");
+
+    assert_eq!(std::fs::read(&first_path).expect("read original"), original);
+    let second_path = tmp.path().join("snapshot-seq-1-1.png");
+    assert_eq!(
+        std::fs::read(&second_path).expect("read suffixed"),
+        fake_png
+    );
+    let expected_path_str = second_path.to_string_lossy().into_owned();
+    assert_eq!(out1.json["screenshot"]["path"], expected_path_str);
+    assert!(out1.text.contains(&expected_path_str));
+
+    let mut out2 = CommandOutput::ok("seq=1", json!({ "seq": 1 }));
+    attach_snapshot_screenshot_in_dir(
+        &mut out2,
+        1,
+        &fake_png,
+        &SnapshotScreenshotSpec {
+            path: None,
+            base64: false,
+        },
+        tmp.path(),
+    )
+    .expect("second auto-named screenshot should pick suffix -2");
+    let third_path = tmp.path().join("snapshot-seq-1-2.png");
+    assert_eq!(
+        std::fs::read(&third_path).expect("read second suffix"),
+        fake_png
+    );
+    assert_eq!(
+        std::fs::read(&first_path).expect("original still intact"),
+        original
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let real = tmp.path().join("real-target.png");
+        std::fs::write(&real, b"keep-symlink-target").expect("write real target");
+        let link = tmp.path().join("snapshot-seq-2.png");
+        symlink(&real, &link).expect("symlink auto candidate");
+
+        let mut out_sym = CommandOutput::ok("seq=2", json!({ "seq": 2 }));
+        let err = attach_snapshot_screenshot_in_dir(
+            &mut out_sym,
+            2,
+            &fake_png,
+            &SnapshotScreenshotSpec {
+                path: None,
+                base64: false,
+            },
+            tmp.path(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "unsafe_path");
+        assert_eq!(
+            std::fs::read(&real).expect("read real target"),
+            b"keep-symlink-target"
+        );
+    }
+}
+
+#[test]
+fn snapshot_screenshot_base64_emitted_in_compact_and_markdown_text() {
+    use crate::backend::{attach_snapshot_screenshot, format_snapshot_output};
+
+    let mut fake_png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    fake_png.extend_from_slice(&13u32.to_be_bytes());
+    fake_png.extend_from_slice(b"IHDR");
+    fake_png.extend_from_slice(&64u32.to_be_bytes());
+    fake_png.extend_from_slice(&64u32.to_be_bytes());
+    fake_png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    let expected_b64 = encode_base64(&fake_png);
+
+    let screen = SnapshotScreen {
+        seq: 7,
+        size: Some(ScreenSize::new(64, 64)),
+        app: Some("com.example.app".to_string()),
+        elements: vec![],
+        formatted: None,
+    };
+
+    for (fmt, is_md) in [
+        (OutputFormat::Compact, false),
+        (OutputFormat::Markdown, true),
+    ] {
+        let mut out = format_snapshot_output(&screen, false, fmt, is_md);
+        attach_snapshot_screenshot(
+            &mut out,
+            screen.seq,
+            &fake_png,
+            &SnapshotScreenshotSpec {
+                path: None,
+                base64: true,
+            },
+        )
+        .expect("attach base64 screenshot");
+        assert!(
+            out.text
+                .contains(&format!("screenshot_base64: {expected_b64}")),
+            "expected base64 payload in text output for {fmt:?}"
+        );
+        assert_eq!(out.json["screenshot"]["base64"], expected_b64);
+    }
+}
+
+#[test]
+fn device_registry_lock_serializes_concurrent_updates() {
+    use std::sync::Barrier;
+
+    use crate::device_aliases::{load_device_registry, update_device_registry};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let store_path = tmp.path().join("devices.json");
+    let barrier = Barrier::new(3);
+
+    std::thread::scope(|scope| {
+        let p1 = store_path.as_path();
+        let b1 = &barrier;
+        scope.spawn(move || {
+            b1.wait();
+            update_device_registry(p1, |reg| {
+                reg.set_alias("00008130-0011223344556677", "Test Phone")?;
+                Ok(((), true))
+            })
+            .expect("rename update");
+        });
+
+        let p2 = store_path.as_path();
+        let b2 = &barrier;
+        scope.spawn(move || {
+            b2.wait();
+            update_device_registry(p2, |reg| {
+                let changed = reg.mark_wifi_enabled("00008130-0011223344556677");
+                Ok(((), changed))
+            })
+            .expect("wifi update");
+        });
+
+        let p3 = store_path.as_path();
+        let b3 = &barrier;
+        scope.spawn(move || {
+            b3.wait();
+            update_device_registry(p3, |reg| {
+                reg.set_alias("emulator-5554", "Pixel Lab")?;
+                Ok(((), true))
+            })
+            .expect("second rename update");
+        });
+    });
+
+    let final_reg = load_device_registry(&store_path).expect("load final registry");
+    let ios_entry = final_reg
+        .devices
+        .values()
+        .find(|e| e.alias.as_deref() == Some("Test Phone"))
+        .expect("iOS alias preserved");
+    assert!(ios_entry.wifi_enabled, "wifi_enabled flag preserved");
+    assert!(
+        final_reg
+            .devices
+            .values()
+            .any(|e| e.alias.as_deref() == Some("Pixel Lab")),
+        "second device alias preserved"
+    );
+
+    let lock_path = tmp.path().join("devices.json.lock");
+    assert!(!lock_path.exists(), "lockfile cleaned up on drop");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let decoy = tmp.path().join("decoy");
+        std::fs::write(&decoy, b"keep").expect("write decoy");
+        symlink(&decoy, &lock_path).expect("symlink lock");
+        let err = update_device_registry(&store_path, |_| Ok(((), false))).unwrap_err();
+        assert_eq!(err.code, "unsafe_path");
+    }
 }

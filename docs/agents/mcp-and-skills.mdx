@@ -29,10 +29,9 @@ phone skill install --agent pi --scope user
 phone skill install --target ./custom-skills-dir
 ```
 
-### Version differences in `phone skill install`
+### Bundled skill files
 
-- **Published `v0.1.0` (npm and public repository).** Writes the embedded `SKILL.md` into the target skill directory.
-- **Upcoming `v0.1.1` release (not yet published to npm or the public repository).** Will embed and install all 4 files together: `SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`.
+`phone skill install` embeds and installs all 4 bundled files together into the target skill directory: `SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`.
 
 ### Default install paths
 
@@ -52,11 +51,10 @@ For Claude Code, always pass `--agent claude` (for example, `phone skill install
 
 ## Stdio MCP server (`phone mcp`)
 
-`phone mcp` starts a stdio JSON-RPC 2.0 MCP server.
+`phone mcp` starts a stdio JSON-RPC 2.0 MCP server exposing 15 tools in `tools/list` and accepting 16 tool names (including the backward-compatible `phone_cdp` alias for `phone_browser`):
 
-- **Published `v0.1.0` (npm and public repository, 11 tools).** `phone_devices`, `phone_doctor`, `phone_snapshot`, `phone_tap`, `phone_type`, `phone_swipe`, `phone_scroll`, `phone_press`, `phone_open`, `phone_screenshot`, and `phone_cdp`.
-- **Upcoming `v0.2.0` release (+2 tool names, not yet published to npm).** Adds `phone_read` and exposes `phone_browser` while keeping `phone_cdp` as a backwards-compatible alias.
-- **Upcoming `v0.3.0` release (+3 inline-map tools, 16 tool names total, not yet published to npm).** Adds read-only `phone_map_show`, `phone_map_route`, and `phone_map_validate` (15 tools listed in `tools/list` plus the backwards-compatible `phone_cdp` alias). These three `phone_map_*` tools accept inline `map` JSON objects only and reject host file `path` arguments for safety; use local CLI `phone map` to read files from disk.
+- **Core control, screen reading, and browser (12 tools in `tools/list`, 13 accepted names).** `phone_devices`, `phone_doctor`, `phone_snapshot`, `phone_read`, `phone_tap`, `phone_type`, `phone_swipe`, `phone_scroll`, `phone_press`, `phone_open`, `phone_screenshot`, and `phone_browser` (with `phone_cdp` kept as a backward-compatible alias).
+- **Read-only inline app maps (3 tools in `tools/list`).** `phone_map_show`, `phone_map_route`, and `phone_map_validate`. These three `phone_map_*` tools accept inline `map` JSON objects only and reject host file `path` arguments for safety; use local CLI `phone map` to read files from disk.
 
 Pass `--cloud` to `phone mcp` with `LUSOR_API_KEY` set in the process environment to drive Lusor Cloud Phones through the same `phone_*` tools.
 

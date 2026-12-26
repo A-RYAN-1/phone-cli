@@ -7,7 +7,7 @@ description: "Build phone-cli from Rust source, report reproducible issues, and 
 
 ## Build from source
 
-Building from source requires a recent Rust toolchain (`rustup` and `cargo`). Source builds are also the current path for Linux `arm64` and Windows. The Cargo workspace lives in the `crates/` directory of the repository, and the public repository currently tracks published `v0.1.0`.
+Building from source requires a recent Rust toolchain (`rustup` and `cargo`). Source builds are required for Linux `arm64` and Windows in `v0.4.0` (macOS `arm64`, macOS `x64`, and Linux `x64` ship prebuilt npm binaries). The Cargo workspace lives in the `crates/` directory of the repository.
 
 ```bash
 git clone https://github.com/lusor-ai/phone-cli.git
@@ -34,12 +34,10 @@ Include these details so maintainers can reproduce the issue quickly:
 
 Never paste API keys, pairing records, passwords, or private account data into GitHub issues.
 
-## Contribute code, docs, app skills, or app maps
+## Contribute code, docs, app maps, or app skills
 
-[github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) is the single pull request home for `phone-cli`, documentation, app skills, and app maps.
-
-- **CLI, drivers, and documentation.** Fork [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli), keep changes focused, verify from `crates/` with `cargo check -p phone-cli` and `cargo test -p phone-cli`, and open a pull request describing what changed and how you verified it on a real device or emulator.
-- **App skills and app maps.** Open a pull request directly on [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) with your reusable mobile app instructions or sanitized app map files and note the device and OS version you tested against.
+- **CLI, drivers, documentation, and sanitized app maps (`app_maps/<app>/app-map.json`).** Open a pull request on [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli). For Rust changes, verify from `crates/` with `cargo fmt --all -- --check`, `cargo clippy -p phone-cli --all-targets -- -D warnings`, and `cargo test -p phone-cli`, and note the real device or emulator and OS version you tested against. App map pull requests must follow [app_maps/SCHEMA.md](https://github.com/lusor-ai/phone-cli/blob/main/app_maps/SCHEMA.md), be scrubbed with `phone map sanitize`, and pass `phone map validate <path> --strict`.
+- **Mobile app skills (transition routing).** Until the app skills catalog cutover completes, open mobile app skill pull requests on [github.com/lusor-ai/lusor](https://github.com/lusor-ai/lusor) following [CONTRIBUTING.md#app-skills](https://github.com/lusor-ai/lusor/blob/main/CONTRIBUTING.md#app-skills). Submit new app skills and hiring challenges under `skills-unverified/<app>/SKILL.md`, and submit verified updates to existing skills under `skills/<app>/`.
 
 ## License
 

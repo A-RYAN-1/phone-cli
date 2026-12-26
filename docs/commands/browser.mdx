@@ -1,43 +1,40 @@
 ---
 title: "Browser and CDP"
-description: "Inspect Android Chrome and WebViews over CDP in v0.1.0, plus upcoming v0.2.0 phone browser call and iOS 27+ Safari WebKit Inspector WebSocket bridging."
+description: "Inspect Android Chrome and WebViews over CDP and iOS 27+ Safari and WebViews via phone browser, phone browser call, and loopback WebKit Inspector WebSocket bridging."
 ---
 
-`phone-cli` inspects mobile browser tabs and WebViews directly on connected phones. Published `v0.1.0` on npm and `github.com/lusor-ai/phone-cli` supports `phone cdp` for listing Android Chrome and WebView tabs, printing WebSocket debugger URLs, reading or navigating URLs, and evaluating JavaScript. The upcoming `v0.2.0` release (not yet published to npm or the public repository) promotes `phone browser` as the primary command while keeping `phone cdp` as an alias, adds raw JSON-RPC execution with `phone browser call`, and adds a loopback WebKit Inspector WebSocket bridge for iOS 27+ Safari and WebViews.
+`phone-cli` `v0.4.0` inspects mobile browser tabs and WebViews directly on connected phones. `phone browser` is the primary command (with `phone cdp` kept as a full alias), supporting tab listing, WebSocket debugger endpoints, URL reading and navigation, JavaScript evaluation, raw JSON-RPC calls with `phone browser call`, and a loopback WebKit Inspector WebSocket bridge for iOS 27+ Safari and WebViews.
 
-## Android Chrome and WebViews (`v0.1.0`)
+## Android Chrome and WebViews
 
-On local Android devices and emulators, `phone cdp` forwards Chrome or WebView DevTools sockets over `adb forward` and exposes four subcommands:
+On local Android devices and emulators, `phone browser` (or `phone cdp`) forwards Chrome or WebView DevTools sockets over `adb forward` and exposes five subcommands:
 
 ```bash
 # List open Chrome and WebView tabs
-phone cdp tabs
+phone browser tabs
 
 # Print the loopback CDP WebSocket debugger URL
-phone cdp ws
-phone cdp ws --tab 0 --port 9222
+phone browser ws
+phone browser ws --tab 0 --port 9222
 
 # Read the active tab URL or navigate to a new URL
-phone cdp url
-phone cdp url https://example.com --tab 0
+phone browser url
+phone browser url https://example.com --tab 0
 
 # Evaluate a JavaScript expression in the active or selected tab
-phone cdp eval "document.title"
-phone cdp eval "document.querySelectorAll('a').length" --tab 0
+phone browser eval "document.title"
+phone browser eval "document.querySelectorAll('a').length" --tab 0
 ```
 
 ### Flag support by subcommand
 
 - `tabs`: Supports `--port <n>` (`1` to `65535`). Does not take `--tab`, `--protocol`, or `--cdp-compat`.
-- `ws`: Supports `--port <n>` and `--tab <id-or-index>` (plus `--protocol` and `--cdp-compat` in upcoming `v0.2.0`).
+- `ws`: Supports `--port <n>`, `--tab <id-or-index>`, `--protocol <webkit|cdp>`, and `--cdp-compat`.
 - `url [new-url]`: Supports `--port <n>` and `--tab <id-or-index>`.
 - `eval <expression>`: Supports `--port <n>` and `--tab <id-or-index>`.
+- `call <method> [params-json]`: Supports `--port <n>` and `--tab <id-or-index>`.
 
-## Upcoming `v0.2.0` additions
-
-The features in this section are planned for the upcoming `v0.2.0` release and are not yet published to npm or the public `github.com/lusor-ai/phone-cli` repository. When `v0.2.0` ships, `phone browser` becomes the primary command name and `phone cdp` remains a full alias.
-
-### Raw JSON-RPC with `phone browser call`
+## Raw JSON-RPC with `phone browser call`
 
 Run any Chrome DevTools Protocol method on Android or WebKit Inspector method on iOS 27+, passing an optional JSON object for parameters (defaults to `{}`):
 
@@ -48,7 +45,7 @@ phone browser call Runtime.evaluate '{"expression":"document.title","returnByVal
 
 `phone browser call` supports `--port <n>` and `--tab <id-or-index>`.
 
-### iOS 27+ Safari and WebView WebSocket bridge (`phone browser ws`)
+## iOS 27+ Safari and WebView WebSocket bridge (`phone browser ws`)
 
 On iOS 27+ devices using the built-in zero-Xcode driver, `phone browser ws` starts a loopback HTTP discovery and RFC 6455 WebSocket bridge bound strictly to `127.0.0.1:<port>`:
 
@@ -91,9 +88,9 @@ When `--cdp-compat` or `--protocol cdp` is active on iOS 27+, the loopback bridg
 In `--cloud` mode, only `ws` is supported and `--device <id>` is required:
 
 ```bash
-phone --cloud --device "$DEVICE_ID" cdp ws
-# Or in upcoming v0.2.0:
 phone --cloud --device "$DEVICE_ID" browser ws
+# Backward-compatible alias:
+phone --cloud --device "$DEVICE_ID" cdp ws
 ```
 
 This prints the Cloud Android CDP WebSocket endpoint (`/v1/devices/<id>/browser/cdp`), which you connect to directly with `Authorization: Bearer $LUSOR_API_KEY`. `tabs`, `url`, `eval`, and `call` are local-only.

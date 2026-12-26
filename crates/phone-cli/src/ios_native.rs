@@ -22,14 +22,17 @@ use lusor_drivers::wda::{normalize_wda_url, parse_wda_a11y_tree, WdaClient, WdaS
 use lusor_format::{app_id_for, Platform};
 use lusor_ios_native::webinspector::{parse_target_frame, wrap_target_message, TargetFrame};
 use lusor_ios_native::{
-    same_udid, Button, ConnectOptions, DeviceConnection, DeviceEntry, DoctorReport, Session,
-    SwipeOpts, WebInspectorClient, WebTarget,
+    same_udid, Button, ConnectOptions, DeviceConnection, DeviceEntry, DeviceSummary, DoctorReport,
+    Session, SwipeOpts, WebInspectorClient, WebTarget, WifiEnableReport,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::backend::is_url_target;
 use crate::browser_bridge::{BridgeShutdown, WebInspectorTransport};
+use crate::device_aliases::{
+    load_default_device_registry_best_effort, record_wifi_enabled_best_effort,
+};
 use crate::output::decode_base64;
 
 const DEFAULT_WDA_URL: &str = "http://127.0.0.1:8100";
@@ -65,7 +68,10 @@ pub struct IosDeviceInfo {
     /// Human-readable device name or model when reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Connection state (`device`, `paired`, `offline`, ...).
+    /// Hardware model identifier when reported (for example `iPhone16,2`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Connection or readiness state (`ready`, `device`, `unpaired`, `ios 26.6.2 (run phone wda start)`, ...).
     pub state: String,
     /// Transport (`usb`, `wifi`, `tailscale`, `tunnel`, `simulator`, `wda`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -75,6 +81,12 @@ pub struct IosDeviceInfo {
     pub ios_version: Option<String>,
     /// Driver source (`native` or `wda`).
     pub driver: String,
+    /// Whether this device is immediately ready for commands without extra setup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready: Option<bool>,
+    /// Optional actionable next step when `ready == Some(false)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_hint: Option<String>,
 }
 
 /// Diagnostic summary returned by [`IosNativeBackend::doctor`].
@@ -274,11 +286,78 @@ pub fn ios_device_from_entry(entry: &DeviceEntry) -> IosDeviceInfo {
     IosDeviceInfo {
         id: entry.udid.clone(),
         name: None,
+        model: None,
         state: "device".to_string(),
         transport: Some(transport),
         ios_version: None,
         driver: "native".to_string(),
+        ready: None,
+        recovery_hint: None,
     }
+}
+
+/// Converts a bounded lockdown [`DeviceSummary`] into [`IosDeviceInfo`] with platform-aware
+/// readiness state and remediation guidance.
+#[must_use]
+pub fn ios_device_from_summary_for_os(summary: &DeviceSummary, is_macos: bool) -> IosDeviceInfo {
+    let transport = match &summary.connection {
+        DeviceConnection::Usb => "usb".to_string(),
+        DeviceConnection::Network { .. } => "wifi".to_string(),
+        DeviceConnection::Unknown { description } if !description.is_empty() => description.clone(),
+        DeviceConnection::Unknown { .. } => "unknown".to_string(),
+    };
+    let name = summary.name.clone().or_else(|| summary.model.clone());
+
+    let (state, ready, recovery_hint) = if summary.ios_supported == Some(false) {
+        let ver = summary.ios_version.as_deref().unwrap_or("pre-27");
+        let st = if is_macos {
+            format!("ios {ver} (run phone wda start)")
+        } else {
+            format!("ios {ver} (needs WDA)")
+        };
+        let hint = if is_macos {
+            "Run `phone wda start` to launch WebDriverAgent for this pre-iOS 27 iPhone, or pass --wda-url <url>."
+        } else {
+            "Pre-iOS 27 iPhones require WebDriverAgent; run `phone wda start` on a Mac and pass --wda-url <url>, or use --cloud."
+        };
+        (st, Some(false), Some(hint.to_string()))
+    } else if !summary.paired {
+        (
+            "unpaired".to_string(),
+            Some(false),
+            Some("Unlock the iPhone and tap Trust on connect.".to_string()),
+        )
+    } else if summary.developer_mode == Some(false) {
+        (
+            "developer_mode_off".to_string(),
+            Some(false),
+            Some(
+                "Enable Settings > Privacy & Security > Developer Mode on the iPhone.".to_string(),
+            ),
+        )
+    } else if summary.ios_supported == Some(true) {
+        ("ready".to_string(), Some(true), None)
+    } else {
+        ("device".to_string(), Some(true), None)
+    };
+
+    IosDeviceInfo {
+        id: summary.udid.clone(),
+        name,
+        model: summary.model.clone(),
+        state,
+        transport: Some(transport),
+        ios_version: summary.ios_version.clone(),
+        driver: "native".to_string(),
+        ready,
+        recovery_hint,
+    }
+}
+
+/// Converts a [`DeviceSummary`] into [`IosDeviceInfo`] for the current host OS.
+#[must_use]
+pub fn ios_device_from_summary(summary: &DeviceSummary) -> IosDeviceInfo {
+    ios_device_from_summary_for_os(summary, cfg!(target_os = "macos"))
 }
 
 /// Converts and deduplicates [`DeviceEntry`] rows by UDID, preferring USB over Wi-Fi.
@@ -301,6 +380,13 @@ pub fn ios_devices_from_entries(entries: &[DeviceEntry]) -> Vec<IosDeviceInfo> {
 /// Converts a [`lusor_ios_native::DoctorReport`] into [`IosDoctorStatus`].
 #[must_use]
 pub fn ios_doctor_from_report(report: &DoctorReport) -> IosDoctorStatus {
+    ios_doctor_from_report_for_os(report, cfg!(target_os = "macos"))
+}
+
+/// Converts a [`lusor_ios_native::DoctorReport`] into [`IosDoctorStatus`] with platform-aware
+/// remediation guidance for pre-iOS 27 devices.
+#[must_use]
+pub fn ios_doctor_from_report_for_os(report: &DoctorReport, is_macos: bool) -> IosDoctorStatus {
     if !report.usbmuxd_reachable {
         return IosDoctorStatus {
             ok: false,
@@ -318,10 +404,13 @@ pub fn ios_doctor_from_report(report: &DoctorReport) -> IosDoctorStatus {
             ok: false,
             driver: "native".to_string(),
             detail: format!("built-in iOS 27+ driver active; {}", report.summary),
-            fix: Some(
+            fix: Some(if is_macos {
+                "Connect an iOS 27+ iPhone over USB, Wi-Fi, or Tailscale, run `phone wda start` (iOS 26) or `phone wda start --simulator` (booted iOS Simulator), or pass --wda-url <url>."
+                    .to_string()
+            } else {
                 "Connect an iOS 27+ iPhone over USB, Wi-Fi, or Tailscale, or pass --wda-url <url>."
-                    .to_string(),
-            ),
+                    .to_string()
+            }),
         };
     }
 
@@ -350,6 +439,11 @@ pub fn ios_doctor_from_report(report: &DoctorReport) -> IosDoctorStatus {
         device_notes.join("; ")
     );
 
+    let has_pre_ios27 = report
+        .devices
+        .iter()
+        .any(|d| d.ios_supported == Some(false));
+
     let fix = if report.ready {
         None
     } else {
@@ -361,13 +455,33 @@ pub fn ios_doctor_from_report(report: &DoctorReport) -> IosDoctorStatus {
                 }
             }
         }
+        if has_pre_ios27 {
+            let wda_hint = if is_macos {
+                "Run `phone wda start` on this Mac to auto-build and launch WebDriverAgent for pre-iOS 27 iPhones, or pass --wda-url <url>."
+            } else {
+                "Pre-iOS 27 iPhones require WebDriverAgent; run `phone wda start` on a Mac and pass --wda-url <url>, or use --cloud."
+            };
+            if !issues.iter().any(|item| item == wda_hint) {
+                issues.push(wda_hint.to_string());
+            }
+        }
         if issues.is_empty() {
             Some(
                 "Verify pairing and Developer Mode on your iPhone, then rerun `phone doctor ios`."
                     .to_string(),
             )
         } else {
-            Some(issues.join(" "))
+            let mut joined = String::new();
+            for item in &issues {
+                if !joined.is_empty() {
+                    if !joined.ends_with(['.', '!', '?']) {
+                        joined.push('.');
+                    }
+                    joined.push(' ');
+                }
+                joined.push_str(item);
+            }
+            Some(joined)
         }
     };
 
@@ -938,6 +1052,38 @@ async fn send_on_attached(
     }
 }
 
+fn maybe_auto_enable_ios_wifi(rt: &tokio::runtime::Runtime, udid: &str) {
+    let registry = load_default_device_registry_best_effort();
+    if registry.is_wifi_enabled(udid) {
+        return;
+    }
+    if let Ok(report) = rt.block_on(lusor_ios_native::enable_wifi_connections(udid)) {
+        if report.wifi_connections {
+            record_wifi_enabled_best_effort(&report.udid);
+        }
+    }
+}
+
+/// Best-effort automatic Wi-Fi lockdown enablement for a paired USB iPhone, cached in
+/// `~/.phone-cli/devices.json` so repeated commands add zero device round-trips.
+pub(crate) fn auto_enable_ios_wifi_best_effort(udid: &str) {
+    let registry = load_default_device_registry_best_effort();
+    if registry.is_wifi_enabled(udid) {
+        return;
+    }
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    if let Ok(report) = rt.block_on(lusor_ios_native::enable_wifi_connections(udid)) {
+        if report.wifi_connections {
+            record_wifi_enabled_best_effort(&report.udid);
+        }
+    }
+}
+
 fn ensure_active_session<'a>(
     rt: &tokio::runtime::Runtime,
     slot: &'a mut Option<ActiveNativeSession>,
@@ -968,6 +1114,7 @@ fn ensure_active_session<'a>(
         let session = rt
             .block_on(lusor_ios_native::connect(opts))
             .map_err(|e| e.to_string())?;
+        maybe_auto_enable_ios_wifi(rt, &session.phone.udid);
         *slot = Some(ActiveNativeSession {
             requested_udid: device.map(ToString::to_string),
             session,
@@ -987,13 +1134,39 @@ fn ensure_native_session<'a>(
     ensure_active_session(rt, slot, device).map(|active| &mut active.session)
 }
 
-impl IosNativeBackend for InProcessIosNativeDriver {
-    fn list_devices(&self) -> Result<Vec<IosDeviceInfo>, String> {
+impl InProcessIosNativeDriver {
+    /// Lists raw `usbmuxd` entries without lockdown metadata probes (fast path for routing).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error description if `usbmuxd` cannot be reached.
+    pub fn list_devices_fast(&self) -> Result<Vec<IosDeviceInfo>, String> {
         let entries = self
             .rt
             .block_on(lusor_ios_native::list_devices())
             .map_err(|e| e.to_string())?;
         Ok(ios_devices_from_entries(&entries))
+    }
+
+    /// Enables wireless lockdown connections on a paired USB-attached iPhone.
+    ///
+    /// # Errors
+    ///
+    /// Returns a structured [`lusor_ios_native::Error`] when USB attachment, pairing, or
+    /// lockdown fails.
+    pub fn enable_wifi(&self, udid: &str) -> Result<WifiEnableReport, lusor_ios_native::Error> {
+        self.rt
+            .block_on(lusor_ios_native::enable_wifi_connections(udid))
+    }
+}
+
+impl IosNativeBackend for InProcessIosNativeDriver {
+    fn list_devices(&self) -> Result<Vec<IosDeviceInfo>, String> {
+        let summaries = self
+            .rt
+            .block_on(lusor_ios_native::list_device_summaries())
+            .map_err(|e| e.to_string())?;
+        Ok(summaries.iter().map(ios_device_from_summary).collect())
     }
 
     fn doctor(&self) -> IosDoctorStatus {
@@ -1473,6 +1646,39 @@ impl NativeIosDriver {
         matches!(self, Self::SharedInProcess(_))
     }
 
+    /// Lists raw `usbmuxd` entries without lockdown metadata probes on in-process drivers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error description when device discovery fails.
+    pub fn list_devices_fast(&self) -> Result<Vec<IosDeviceInfo>, String> {
+        match self {
+            Self::InProcess(d) => d.list_devices_fast(),
+            Self::SharedInProcess(shared) => borrow_shared_driver(shared)?.list_devices_fast(),
+            Self::External(d) => d.list_devices(),
+        }
+    }
+
+    /// Enables wireless lockdown connections on a paired USB-attached iPhone.
+    ///
+    /// # Errors
+    ///
+    /// Returns a structured `(code, message)` error if the driver is external or lockdown fails.
+    pub fn enable_wifi(&self, udid: &str) -> Result<WifiEnableReport, (&'static str, String)> {
+        match self {
+            Self::InProcess(d) => d.enable_wifi(udid).map_err(|e| (e.code, e.message)),
+            Self::SharedInProcess(shared) => borrow_shared_driver(shared)
+                .map_err(|msg| ("ios_driver", msg))?
+                .enable_wifi(udid)
+                .map_err(|e| (e.code, e.message)),
+            Self::External(_) => Err((
+                "unsupported_driver",
+                "external iOS driver does not support built-in Wi-Fi lockdown enablement"
+                    .to_string(),
+            )),
+        }
+    }
+
     /// Opens a live [`LiveWebInspectorTransport`] when backed by the in-process driver.
     ///
     /// # Errors
@@ -1746,6 +1952,10 @@ impl IosNativeBackend for ExternalIosDriver {
                     .or_else(|| item.get("model"))
                     .and_then(Value::as_str)
                     .map(ToString::to_string),
+                model: item
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
                 state: item
                     .get("state")
                     .and_then(Value::as_str)
@@ -1762,6 +1972,12 @@ impl IosNativeBackend for ExternalIosDriver {
                     .and_then(Value::as_str)
                     .map(ToString::to_string),
                 driver: "native".to_string(),
+                ready: item.get("ready").and_then(Value::as_bool),
+                recovery_hint: item
+                    .get("recoveryHint")
+                    .or_else(|| item.get("recovery_hint"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
             });
         }
         Ok(devices)
@@ -2053,11 +2269,14 @@ impl IosNativeBackend for WdaIosAdapter {
         };
         Ok(vec![IosDeviceInfo {
             id: status.udid.unwrap_or_else(|| self.url.clone()),
-            name: status.model,
-            state: "device".to_string(),
+            name: status.model.clone(),
+            model: status.model,
+            state: "ready".to_string(),
             transport: Some("wda".to_string()),
             ios_version: status.ios_version,
             driver: "wda".to_string(),
+            ready: Some(true),
+            recovery_hint: None,
         }])
     }
 
@@ -2077,10 +2296,7 @@ impl IosNativeBackend for WdaIosAdapter {
                 ok: false,
                 driver: "wda".to_string(),
                 detail: format!("WebDriverAgent did not respond at {}", self.url),
-                fix: Some(
-                    "Connect an iPhone over a CoreDevice tunnel, SSH loopback forward, USB iproxy, or iOS Simulator and pass --wda-url <url>, or use the built-in zero-Xcode iOS 27+ driver."
-                        .to_string(),
-                ),
+                fix: Some(wda_unavailable_fix(cfg!(target_os = "macos")).to_string()),
             },
         }
     }
@@ -2207,5 +2423,13 @@ impl IosNativeBackend for WdaIosAdapter {
             "WebDriverAgent does not expose WebInspector CDP; remove --wda-url to use the built-in iOS 27+ WebInspector driver"
                 .to_string(),
         )
+    }
+}
+
+fn wda_unavailable_fix(is_macos: bool) -> &'static str {
+    if is_macos {
+        "Run `phone wda start` (physical iPhone) or `phone wda start --simulator` (booted iOS Simulator), pass --wda-url <url>, or use the built-in zero-Xcode iOS 27+ driver."
+    } else {
+        "Connect an iPhone over a CoreDevice tunnel, SSH loopback forward, USB iproxy, or iOS Simulator and pass --wda-url <url>, or use the built-in zero-Xcode iOS 27+ driver."
     }
 }

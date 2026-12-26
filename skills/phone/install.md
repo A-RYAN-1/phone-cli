@@ -19,14 +19,14 @@ curl -fsSL https://raw.githubusercontent.com/lusor-ai/phone-cli/main/install.sh 
 phone --version
 ```
 
-Both `phone` and `phone-cli` invoke the same binary. You can also download the macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`) or Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) archive directly from `https://github.com/lusor-ai/phone-cli/releases`.
+Both `phone` and `phone-cli` invoke the same binary. You can also download the prebuilt macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`) or Linux (`x86_64-unknown-linux-gnu`) archive directly from `https://github.com/lusor-ai/phone-cli/releases`. On Linux (`arm64`) or Windows, build from source with Rust (`cd crates && cargo build --release -p phone-cli` from `https://github.com/lusor-ai/phone-cli`).
 
 Current distribution caveats:
 
-- **Homebrew tap:** `lusor-ai/tap/phone-cli` is private for now, so `brew install lusor-ai/tap/phone-cli` is not publicly available yet. Use `npx -y phone-cli`, `npm install -g phone-cli`, or the GitHub Releases archives above.
-- **Windows:** Prebuilt Windows binaries are not yet included in the `v0.1.0` GitHub Release archives. Use macOS or Linux for prebuilt `v0.1.0` binaries, or build from source on Windows until Windows release archives ship.
+- **Homebrew tap:** `lusor-ai/tap/phone-cli` is private for now, so `brew install lusor-ai/tap/phone-cli` is not publicly available yet. Use `npx -y phone-cli`, `npm install -g phone-cli`, `install.sh`, or the GitHub Releases archives above.
+- **Linux `arm64` and Windows:** Prebuilt `v0.5.0` GitHub Release archives ship for macOS (`arm64`, `x64`) and Linux (`x64`). Build from source with Rust on Linux (`arm64`) and Windows until those release archives ship.
 
-Native zero-Xcode iOS 27+ control is built directly into the single `phone` binary with no separate driver install required (`PHONE_IOS_DRIVER_BIN` remains available as an optional override). For older iOS versions or Simulators, `--wda-url <url>` works out of the box with WebDriverAgent over an isolated tunnel, `iproxy`, or iOS Simulator.
+Native zero-Xcode iOS 27+ control is built directly into the single `phone` binary with no separate driver install required (`PHONE_IOS_DRIVER_BIN` remains available as an optional override). On macOS, `phone wda setup` and `phone wda start` (or `--simulator`) automatically configure and launch WebDriverAgent for pre-iOS 27 iPhones and booted iOS Simulators using built-in `usbmuxd` port forwarding; `--wda-url <url>` also works for any external WebDriverAgent runner over an isolated tunnel, `iproxy`, or iOS Simulator.
 
 Register the bundled agent skill for your client after installing:
 
@@ -41,7 +41,7 @@ When `--agent` is omitted, `phone skill install` writes to `.agents/skills/phone
 ### macOS (Apple Silicon and Intel)
 
 - **Runtime:** Node.js 22 or newer (for npm/npx).
-- **iPhone (iOS 27+):** Zero Xcode required. Native iOS 27+ control is built directly into the single `phone` binary (with optional `PHONE_IOS_DRIVER_BIN` override) and works over USB, Wi-Fi, or Tailscale using the native iOS 27 accessibility tree and HID input. `--wda-url <url>` works out of the box for older iOS versions or Simulators over an isolated tunnel, `iproxy`, or iOS Simulator.
+- **iPhone (iOS 27+):** Zero Xcode required. Native iOS 27+ control is built directly into the single `phone` binary (with optional `PHONE_IOS_DRIVER_BIN` override) and works over USB, Wi-Fi, or Tailscale using the native iOS 27 accessibility tree and HID input. `phone devices wifi` (and automatic best-effort enablement on paired USB iPhones) enables iOS Wi-Fi lockdown connections directly from the CLI without opening Finder. For pre-iOS 27 iPhones or booted iOS Simulators on macOS, run `phone wda start` (or `phone wda start --simulator`), or pass `--wda-url <url>` over an isolated tunnel or `iproxy`.
 - **Android:** Install `adb` via Homebrew:
 
 ```bash
@@ -73,7 +73,7 @@ Log out and back in if you just added your user to `plugdev`, then reconnect the
 
 ### Windows
 
-Prebuilt Windows binaries are not yet included in the `v0.1.0` GitHub Release archives; the prerequisites below apply when building from source or once Windows release archives ship.
+Prebuilt Windows binaries are not yet included in the `v0.5.0` GitHub Release archives; the prerequisites below apply when building from source or once Windows release archives ship.
 
 - **Runtime:** Node.js 22 or newer (for npm/npx once Windows release archives ship).
 - **iPhone (iOS 27+):** Native iOS 27+ control is built directly into the single `phone` binary (with optional `PHONE_IOS_DRIVER_BIN` override). Install **Apple Devices** from the Microsoft Store (or Apple Mobile Device Support via iTunes for Windows) so Windows runs the Apple Mobile Device Service for USB discovery. Wi-Fi and Tailscale connections work over standard network access once paired.

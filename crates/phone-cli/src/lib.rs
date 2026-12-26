@@ -1,16 +1,17 @@
 //! Unified zero-LLM-key CLI and MCP server for controlling real iPhones and Android devices.
 //!
-//! `phone` / `phone-cli` routes 19 flat verbs (`devices`, `doctor`, `snapshot`, `read`, `tap`,
+//! `phone` / `phone-cli` routes 20 flat verbs (`devices`, `doctor`, `snapshot`, `read`, `tap`,
 //! `type`, `swipe`, `scroll`, `press`, `open`, `screenshot`, `browser` / `cdp`, `map`, `walk`,
-//! `live`, `record`, `watch`, `skill`, `mcp`) across local Android (`adb`), built-in zero-Xcode
-//! iOS 27+ ([`ios_native::InProcessIosNativeDriver`] or `WebDriverAgent` via `--wda-url`), and
-//! optional Lusor Cloud Phones (`--cloud`).
+//! `live`, `record`, `watch`, `wda`, `skill`, `mcp`) across local Android (`adb`), built-in
+//! zero-Xcode iOS 27+ ([`ios_native::InProcessIosNativeDriver`] or `WebDriverAgent` via `phone wda`
+//! / `--wda-url`), and optional Lusor Cloud Phones (`--cloud`).
 
 pub mod backend;
 pub mod browser_bridge;
 pub mod cdp;
 pub mod cli;
 pub mod cloud;
+pub mod device_aliases;
 pub mod doctor;
 pub mod ios_native;
 pub mod live;
@@ -22,13 +23,16 @@ pub mod session;
 pub mod skill;
 pub mod walk;
 pub mod watch;
+pub mod wda;
 
 #[cfg(test)]
 mod tests;
 
 use serde_json::json;
 
-use crate::cli::{parse_args, usage_for, Command, GlobalOptions, OutputFormat, VERSION};
+use crate::cli::{
+    parse_args, usage_for, Command, DevicesAction, GlobalOptions, OutputFormat, VERSION,
+};
 use crate::output::{emit_error, emit_output, CliError, CommandOutput};
 
 /// Entry point wired to `std::env::args()`.
@@ -102,26 +106,39 @@ pub fn dispatch_command(
             format!("phone-cli {VERSION}"),
             json!({ "name": "phone-cli", "version": VERSION }),
         )),
-        Command::Devices => {
-            if global.cloud {
-                cloud::run_cloud_devices(global)
-            } else {
-                backend::run_local_devices(global)
+        Command::Devices(action) => match action {
+            DevicesAction::List => {
+                if global.cloud {
+                    cloud::run_cloud_devices(global)
+                } else {
+                    backend::run_local_devices(global)
+                }
             }
-        }
+            DevicesAction::Rename { target, alias } => {
+                backend::run_devices_rename(global, target, alias.as_deref())
+            }
+            DevicesAction::Unname { target } => backend::run_devices_rename(global, target, None),
+            DevicesAction::Wifi { target } => backend::run_devices_wifi(global, target.as_deref()),
+        },
         Command::Doctor(target) => doctor::run_doctor(global, *target),
-        Command::Snapshot { interactive } => {
+        Command::Snapshot {
+            interactive,
+            screenshot,
+        } => {
             if global.cloud {
-                cloud::run_cloud_snapshot(global, *interactive)
+                cloud::run_cloud_snapshot(global, *interactive, screenshot.as_ref())
             } else {
-                backend::run_local_snapshot(global, *interactive)
+                backend::run_local_snapshot(global, *interactive, screenshot.as_ref())
             }
         }
-        Command::Read { interactive } => {
+        Command::Read {
+            interactive,
+            screenshot,
+        } => {
             if global.cloud {
-                cloud::run_cloud_read(global, *interactive)
+                cloud::run_cloud_read(global, *interactive, screenshot.as_ref())
             } else {
-                backend::run_local_read(global, *interactive)
+                backend::run_local_read(global, *interactive, screenshot.as_ref())
             }
         }
         Command::Tap(spec) => {
@@ -185,6 +202,7 @@ pub fn dispatch_command(
         Command::Live(spec) => live::run_live(global, spec),
         Command::Record(spec) => record::run_record(global, spec),
         Command::Watch(spec) => watch::run_watch(global, spec),
+        Command::Wda(action) => wda::run_wda(global, action),
         Command::Skill(action) => skill::run_skill(action),
         Command::Mcp => Err(CliError::bad_request(
             "bad_request",
