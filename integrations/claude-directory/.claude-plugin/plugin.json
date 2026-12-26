@@ -1,0 +1,25 @@
+{
+  "name": "phone-cli",
+  "version": "0.4.0",
+  "description": "Deterministic CLI skill for inspecting accessibility trees, debugging Safari and Chrome WebViews, and testing your own iOS 27+ and Android apps during development with phone-cli.",
+  "author": {
+    "name": "Lusor",
+    "email": "hello@lusor.ai",
+    "url": "https://lusor.ai"
+  },
+  "homepage": "https://github.com/lusor-ai/phone-cli",
+  "repository": "https://github.com/lusor-ai/phone-cli",
+  "license": "MIT",
+  "keywords": [
+    "phone-cli",
+    "mobile-qa",
+    "ios-testing",
+    "android-testing",
+    "accessibility",
+    "devtools",
+    "cli"
+  ],
+  "skills": [
+    "./skills/phone"
+  ]
+}
