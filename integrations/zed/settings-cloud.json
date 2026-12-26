@@ -1,0 +1,9 @@
+{
+  "context_servers": {
+    "phone": {
+      "command": "npx",
+      "args": ["-y", "phone-cli", "mcp", "--cloud"],
+      "env": {}
+    }
+  }
+}

@@ -14,15 +14,17 @@ Pass `--scope project` instead of `--scope user` to install the skill only in th
 
 ## Wire local stdio MCP
 
-Add the `phone` server under `mcp.servers` in `openclaw.json` (or load `plugin.json` from this directory):
+This directory ships an Agent Plugins 1.0.0 bundle with `plugin.json` and a sibling `mcp.json` running `npx -y phone-cli mcp` over stdio. OpenClaw Agent Plugins bundles read MCP servers from sibling `mcp.json` and ignore inline `mcpServers` in `plugin.json`, so keep both files together when loading the bundle.
+
+To configure `openclaw.json` manually instead, add the `phone` server under `mcp.servers` (using `npx -y phone-cli mcp`, or `"command": "phone", "args": ["mcp"]` after a global install):
 
 ```json
 {
   "mcp": {
     "servers": {
       "phone": {
-        "command": "phone",
-        "args": ["mcp"]
+        "command": "npx",
+        "args": ["-y", "phone-cli", "mcp"]
       }
     }
   }
@@ -40,8 +42,8 @@ To run the MCP tools on hosted Lusor Cloud iPhones or Cloud Androids, export `LU
   "mcp": {
     "servers": {
       "phone": {
-        "command": "phone",
-        "args": ["mcp", "--cloud"]
+        "command": "npx",
+        "args": ["-y", "phone-cli", "mcp", "--cloud"]
       }
     }
   }

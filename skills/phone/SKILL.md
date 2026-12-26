@@ -15,9 +15,9 @@ Install globally with npm (primary):
 npm install -g phone-cli
 ```
 
-You can also run it without a global install via `npx phone-cli`. The installed command is `phone` (alias `phone-cli`). Install script and Homebrew options are in `install.md` and at `https://github.com/lusor-ai/phone-cli`.
+You can also run it without a global install via `npx -y phone-cli`. The installed command is `phone` (alias `phone-cli`). Prebuilt macOS and Linux release options and platform caveats are in `https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/install.md`.
 
-If `phone` is not installed or no phone is connected yet, read `onboarding.md` next to this file. If setup or `phone doctor` fails, read `install.md` next to this file. For agent-specific MCP setup snippets, read `setup-prompt.md` next to this file.
+If `phone` is not installed or no phone is connected yet, read `https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/onboarding.md`. If setup or `phone doctor` fails, read `https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/install.md`. For agent-specific MCP setup snippets, read `https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/setup-prompt.md`.
 
 ## Connection paths
 

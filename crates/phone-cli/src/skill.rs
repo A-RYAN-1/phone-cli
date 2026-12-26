@@ -1,9 +1,9 @@
 //! `phone skill [show|install]` command.
 //!
-//! Reads an adjacent `skills/phone/SKILL.md` file when shipped alongside the CLI or package,
-//! falling back to a clean built-in `SKILL.md` with zero external dependencies. When
-//! installing from an adjacent `skills/phone/` directory, sibling companion docs
-//! (`onboarding.md`, `install.md`, `setup-prompt.md`) are copied alongside `SKILL.md`.
+//! Reads `PHONE_CLI_SKILLS_DIR` or an adjacent `skills/phone/SKILL.md` file when shipped
+//! alongside the CLI or package, falling back to the full embedded skill docs compiled into
+//! the binary. Installing always writes `SKILL.md` and all companion docs
+//! (`onboarding.md`, `install.md`, `setup-prompt.md`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,52 +13,31 @@ use serde_json::json;
 use crate::cli::{SkillAction, SkillAgent, SkillScope};
 use crate::output::{CliError, CommandOutput};
 
-/// Companion markdown files copied alongside `SKILL.md` when present in `skills/phone/`.
+/// Environment variable pointing at a `skills/phone` directory containing `SKILL.md`.
+pub const SKILLS_DIR_ENV: &str = "PHONE_CLI_SKILLS_DIR";
+
+/// Companion markdown files installed alongside `SKILL.md`.
 pub const SIBLING_SKILL_DOCS: &[&str] = &["onboarding.md", "install.md", "setup-prompt.md"];
 
-/// Built-in fallback `SKILL.md` used when no adjacent `skills/phone/SKILL.md` file is present.
-pub const BUILTIN_SKILL_MD: &str = "\
----
-name: phone
-description: Control real iPhones (built-in zero-Xcode iOS 27+) and Android devices locally with zero LLM API keys or on Lusor Cloud (--cloud) using phone-cli.
----
+/// Full embedded `SKILL.md` compiled into the binary from `skills/phone/SKILL.md`.
+pub const BUILTIN_SKILL_MD: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/bundled_skills/SKILL.md"));
 
-# phone-cli
-
-One `phone` binary controls real iPhones (built-in zero-Xcode, zero-WebDriverAgent iOS 27+ driver over USB, Wi-Fi, or Tailscale, plus optional `--wda-url` over tunnel, iproxy, or simulator), Android devices (Wi-Fi, USB, or emulator via `adb`), and optional Lusor Cloud Phones (`--cloud`) with flat CLI verbs and generational snapshot refs.
-
-## Core loop
-
-1. Discover phones: `phone devices` (or `phone --cloud devices`)
-2. Read screen: `phone snapshot` (or `phone snapshot -i` for interactive elements only)
-3. Act by ref: `phone tap e0`, `phone type \"hello\" --ref e2 --submit`, `phone scroll down`
-4. On `stale_ref`, read the fresh snapshot returned in the error and retry only the refused action.
-
-## Commands
-
-- `phone devices`: list connected iOS, Android, or `--cloud` phones
-- `phone doctor [ios|android|cloud]`: check built-in iOS 27+, Android `adb`, or Lusor Cloud readiness
-- `phone snapshot [-i]` (alias `tree`): read UI tree stamped with `seq` and `e0..eN` refs
-- `phone tap <ref> [--seq <n>] | <x> <y> | --text|--desc|--res <val> [--index <n>]`
-- `phone type <text> [--ref <eN> [--seq <n>] | --text|--desc|--res <val>] [--clear] [--submit]`
-- `phone swipe <up|down|left|right> [--ms <n>] | <x1> <y1> <x2> <y2> [--ms <n>]`
-- `phone scroll <up|down|left|right> [--amount <0.05..0.95>]`
-- `phone press <home|back|enter|backspace|tab|escape|up|down|left|right|recent|search|volume-up|volume-down|power>`
-- `phone open <app-or-url>`: open app aliases (`settings`, `safari`, `messages`, `photos`, `notes`, `calendar`, `maps`, `phone`, `mail`, `clock`, `calculator`, `app-store`), bundle or package IDs, or `http(s)://` URLs
-- `phone screenshot [path] [--base64]`
-- `phone cdp <tabs|ws|eval|url>`: inspect or evaluate Android Chrome/WebView or iOS 27+ Safari/WebView via built-in WebInspector
-- `phone skill [show|install]`: print or install this skill
-- `phone mcp`: start the stdio JSON-RPC 2.0 MCP server
-
-## Global flags (accepted anywhere)
-
-- `-d, --device <id>`: pick a specific phone (serial, UDID, or cloud device ID)
-- `--platform <ios|android>`: force platform
-- `--wda-url <url>`: optional iPhone WebDriverAgent URL
-- `--cloud`: run the same commands on Lusor Cloud Phones (`LUSOR_API_KEY`)
-- `--session, --id <name>`: explicit session name
-- `--json`: structured JSON output on every command
-";
+/// Full embedded companion markdown docs compiled into the binary from `skills/phone/`.
+pub const BUILTIN_SIBLING_DOCS: &[(&str, &str)] = &[
+    (
+        "onboarding.md",
+        include_str!(concat!(env!("OUT_DIR"), "/bundled_skills/onboarding.md")),
+    ),
+    (
+        "install.md",
+        include_str!(concat!(env!("OUT_DIR"), "/bundled_skills/install.md")),
+    ),
+    (
+        "setup-prompt.md",
+        include_str!(concat!(env!("OUT_DIR"), "/bundled_skills/setup-prompt.md")),
+    ),
+];
 
 /// Loaded skill markdown plus its source directory if read from disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,9 +50,16 @@ pub struct LoadedSkill {
     pub source_dir: Option<PathBuf>,
 }
 
-/// Loads `skills/phone/SKILL.md` from adjacent locations if available, else returns [`BUILTIN_SKILL_MD`].
+/// Loads `skills/phone/SKILL.md` from `PHONE_CLI_SKILLS_DIR` or adjacent locations if available,
+/// else returns [`BUILTIN_SKILL_MD`].
 #[must_use]
 pub fn load_skill_markdown() -> LoadedSkill {
+    let env_dir = std::env::var(SKILLS_DIR_ENV)
+        .ok()
+        .map(|raw| raw.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -87,8 +73,28 @@ pub fn load_skill_markdown() -> LoadedSkill {
         candidates.push(cwd.join("skills").join("phone").join("SKILL.md"));
     }
 
-    for candidate in candidates {
+    load_skill_markdown_from(env_dir.as_deref(), &candidates)
+}
+
+pub(crate) fn load_skill_markdown_from(
+    env_dir: Option<&Path>,
+    candidates: &[PathBuf],
+) -> LoadedSkill {
+    if let Some(dir) = env_dir {
+        let candidate = dir.join("SKILL.md");
         if let Ok(content) = fs::read_to_string(&candidate) {
+            if !content.trim().is_empty() {
+                return LoadedSkill {
+                    content,
+                    source: "file",
+                    source_dir: Some(dir.to_path_buf()),
+                };
+            }
+        }
+    }
+
+    for candidate in candidates {
+        if let Ok(content) = fs::read_to_string(candidate) {
             if !content.trim().is_empty() {
                 return LoadedSkill {
                     content,
@@ -152,13 +158,21 @@ pub fn resolve_install_path(
     Ok(root.join(rel))
 }
 
-/// Writes `SKILL.md` to `dest_skill_md` and copies any present companion docs from `source_dir`.
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    fs::canonicalize(a)
+        .ok()
+        .zip(fs::canonicalize(b).ok())
+        .is_some_and(|(lhs, rhs)| lhs == rhs)
+}
+
+/// Writes `SKILL.md` to `dest_skill_md` and writes all companion docs from `source_dir`
+/// (falling back to [`BUILTIN_SIBLING_DOCS`] when absent, blank, or when `source_dir` is `None`).
 ///
 /// Returns the list of installed file paths (starting with `dest_skill_md`).
 ///
 /// # Errors
 ///
-/// Returns [`CliError`] if creating directories or writing files fails.
+/// Returns [`CliError`] if creating directories or reading/writing files fails.
 pub fn write_skill_bundle(
     dest_skill_md: &Path,
     content: &str,
@@ -181,33 +195,60 @@ pub fn write_skill_bundle(
             )
         })?;
     }
-    fs::write(dest_skill_md, content).map_err(|err| {
-        CliError::runtime(
-            "io_error",
-            format!("failed to write {}: {err}", dest_skill_md.display()),
-        )
-    })?;
+
+    let skip_skill_write = source_dir
+        .map(|dir| dir.join("SKILL.md"))
+        .is_some_and(|src_skill| {
+            is_same_file(&src_skill, dest_skill_md)
+                && fs::read_to_string(dest_skill_md)
+                    .ok()
+                    .is_some_and(|existing| existing == content)
+        });
+    if !skip_skill_write {
+        fs::write(dest_skill_md, content).map_err(|err| {
+            CliError::runtime(
+                "io_error",
+                format!("failed to write {}: {err}", dest_skill_md.display()),
+            )
+        })?;
+    }
 
     let mut installed = vec![dest_skill_md.to_path_buf()];
 
-    if let Some(src_dir) = source_dir {
-        for &filename in SIBLING_SKILL_DOCS {
-            let src_file = src_dir.join(filename);
-            if src_file.is_file() {
-                let dst_file = dest_dir.join(filename);
-                fs::copy(&src_file, &dst_file).map_err(|err| {
-                    CliError::runtime(
-                        "io_error",
-                        format!(
-                            "failed to copy {} to {}: {err}",
-                            src_file.display(),
-                            dst_file.display()
-                        ),
-                    )
-                })?;
-                installed.push(dst_file);
+    for &(filename, builtin_content) in BUILTIN_SIBLING_DOCS {
+        let dst_file = dest_dir.join(filename);
+        let src_file = source_dir.map(|dir| dir.join(filename));
+        let mut to_write: Option<String> = None;
+        let mut preserve_existing = false;
+
+        if let Some(src_file) = src_file.filter(|path| path.is_file()) {
+            let same_file = is_same_file(&src_file, &dst_file);
+            let text = fs::read_to_string(&src_file).map_err(|err| {
+                CliError::runtime(
+                    "io_error",
+                    format!("failed to read {}: {err}", src_file.display()),
+                )
+            })?;
+            if !text.trim().is_empty() {
+                if same_file {
+                    preserve_existing = true;
+                } else {
+                    to_write = Some(text);
+                }
             }
         }
+
+        if !preserve_existing {
+            let body = to_write.as_deref().unwrap_or(builtin_content);
+            fs::write(&dst_file, body).map_err(|err| {
+                CliError::runtime(
+                    "io_error",
+                    format!("failed to write {}: {err}", dst_file.display()),
+                )
+            })?;
+        }
+
+        installed.push(dst_file);
     }
 
     Ok(installed)

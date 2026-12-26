@@ -5,7 +5,7 @@ Paste the prompt below into Claude Code, Codex, Cursor, OpenClaw, Hermes, or Pi 
 ## Universal setup prompt
 
 ```text
-Install phone-cli (`npm install -g phone-cli`), register the skill (`phone skill install`), run `phone doctor`, and walk me through connecting my iPhone or Android phone using the bundled onboarding.md and install.md next to the installed SKILL.md (or https://github.com/lusor-ai/phone-cli if those files are not present).
+Install phone-cli (`npm install -g phone-cli`, or run each command below with `npx -y phone-cli`), register the skill for this client (`phone skill install --agent <claude|codex|cursor|openclaw|hermes|pi> --scope user`, or `phone skill install --target <client-skills-dir>` for another client skill path), run `phone doctor`, and walk me through connecting my iPhone or Android phone using https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/onboarding.md and https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/install.md.
 ```
 
 Local control requires zero LLM API keys and zero Lusor account. To run device commands on hosted Lusor Cloud iPhones or Cloud Androids, export `LUSOR_API_KEY` from `https://app.lusor.ai` and pass `--cloud`. In `--cloud` mode, `phone --cloud cdp` supports only `ws` with `--device <id>` (returning the Cloud CDP WebSocket URL), not `tabs`, `eval`, or `url`.
@@ -102,7 +102,7 @@ npm install -g phone-cli
 phone skill install --agent openclaw --scope user
 ```
 
-Add the local stdio MCP server under `mcp.servers` in `openclaw.json`:
+Add the local stdio MCP server under `mcp.servers` in `openclaw.json` (or load the bundled `integrations/openclaw/plugin.json` together with its sibling `integrations/openclaw/mcp.json`):
 
 ```json
 {
@@ -128,7 +128,7 @@ npm install -g phone-cli
 phone skill install --agent hermes --scope user
 ```
 
-Add the local stdio MCP server to `~/.hermes/config.yaml` with `trust: untrusted` so Hermes asks before mutating phone actions:
+Add the local stdio MCP server to `~/.hermes/config.yaml` with `trust: untrusted`. Setting `trust: untrusted` makes Hermes prompt for approval on read tools as well as mutating write actions, and approval-off modes can bypass it:
 
 ```yaml
 mcp_servers:

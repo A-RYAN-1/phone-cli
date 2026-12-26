@@ -12,9 +12,10 @@ use lusor_format::Platform;
 use serde_json::{json, Value};
 
 use crate::backend::{
-    execute_engine_open, execute_engine_press, execute_engine_scroll, execute_engine_snapshot,
-    execute_engine_swipe, execute_engine_tap, execute_engine_type, is_url_target,
-    resolve_app_target, scroll_points_for_direction, swipe_points_for_direction,
+    adb_open_url_args, execute_engine_open, execute_engine_press, execute_engine_scroll,
+    execute_engine_snapshot, execute_engine_swipe, execute_engine_tap, execute_engine_type,
+    is_url_target, resolve_app_target, scroll_points_for_direction, single_quote_sh,
+    swipe_points_for_direction,
 };
 use crate::cdp::{cdp_ws_call, fetch_devtools_tabs, probe_devtools_ws_url};
 use crate::cli::{
@@ -39,7 +40,10 @@ use crate::output::{
 use crate::session::{
     default_session_key, load_session_optional, save_session, PersistedSession, SessionLockGuard,
 };
-use crate::skill::{resolve_install_path, run_skill, write_skill_bundle, BUILTIN_SKILL_MD};
+use crate::skill::{
+    load_skill_markdown_from, resolve_install_path, run_skill, write_skill_bundle,
+    BUILTIN_SIBLING_DOCS, BUILTIN_SKILL_MD,
+};
 
 fn s(slice: &[&str]) -> Vec<String> {
     slice.iter().map(|v| (*v).to_string()).collect()
@@ -1207,4 +1211,368 @@ fn ios_native_webinspector_target_and_eval_conversions() {
         "result": { "result": { "description": "ReferenceError: x" }, "wasThrown": true }
     }))
     .is_err());
+}
+
+#[test]
+fn adb_open_url_quotes_shell_metacharacters_and_validates_input() {
+    assert_eq!(
+        single_quote_sh("https://example.com/; id"),
+        "'https://example.com/; id'"
+    );
+    assert_eq!(
+        single_quote_sh("https://example.com/$(id)`id`&|"),
+        "'https://example.com/$(id)`id`&|'"
+    );
+    assert_eq!(
+        single_quote_sh("https://example.com/it's'ok"),
+        "'https://example.com/it'\\''s'\\''ok'"
+    );
+
+    let metachar_urls = [
+        ("https://example.com/;id", "'https://example.com/;id'"),
+        ("https://example.com/$(id)", "'https://example.com/$(id)'"),
+        ("https://example.com/`id`", "'https://example.com/`id`'"),
+        ("https://example.com/it's", "'https://example.com/it'\\''s'"),
+        (
+            "https://example.com/?a=1&b=2|id",
+            "'https://example.com/?a=1&b=2|id'",
+        ),
+    ];
+    for (url, expected_quoted) in metachar_urls {
+        let args = adb_open_url_args(Some("emulator-5554"), url).expect("valid url");
+        assert_eq!(
+            args,
+            vec![
+                "-s",
+                "emulator-5554",
+                "shell",
+                "am",
+                "start",
+                "-a",
+                "android.intent.action.VIEW",
+                "-d",
+                expected_quoted,
+            ]
+        );
+    }
+
+    let no_serial = adb_open_url_args(None, "https://example.com/a?x=1&y=2").expect("no serial");
+    assert_eq!(
+        no_serial,
+        vec![
+            "shell",
+            "am",
+            "start",
+            "-a",
+            "android.intent.action.VIEW",
+            "-d",
+            "'https://example.com/a?x=1&y=2'",
+        ]
+    );
+
+    for invalid in [
+        "",
+        "https://example.com/; id",
+        "https://example.com/\0bad",
+        "https://example.com/\n;id",
+        "https://example.com/\r;id",
+        "https://example.com/\u{0085}bad",
+        "not-a-url",
+        "https:",
+    ] {
+        assert!(
+            adb_open_url_args(None, invalid).is_err(),
+            "expected rejection for {invalid:?}"
+        );
+    }
+}
+
+#[test]
+fn builtin_skill_bundle_embeds_and_installs_all_four_real_docs() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mono_skills = manifest_dir
+        .join("..")
+        .join("..")
+        .join("packages")
+        .join("phone-cli")
+        .join("skills")
+        .join("phone");
+    let repo_skills = if mono_skills.is_dir() {
+        mono_skills
+    } else {
+        manifest_dir
+            .join("..")
+            .join("..")
+            .join("skills")
+            .join("phone")
+    };
+
+    assert_eq!(
+        BUILTIN_SKILL_MD,
+        std::fs::read_to_string(repo_skills.join("SKILL.md")).expect("read repo SKILL.md")
+    );
+    assert_eq!(BUILTIN_SIBLING_DOCS.len(), 3);
+    for &(name, embedded) in BUILTIN_SIBLING_DOCS {
+        assert_eq!(
+            embedded,
+            std::fs::read_to_string(repo_skills.join(name)).expect("read repo sibling doc"),
+            "embedded {name} drifted from repo"
+        );
+    }
+
+    let dst_builtin = tempfile::tempdir().expect("dst_builtin");
+    let dst_skill = dst_builtin.path().join("phone").join("SKILL.md");
+    let files = write_skill_bundle(&dst_skill, BUILTIN_SKILL_MD, None).expect("builtin install");
+    assert_eq!(files.len(), 4);
+    assert_eq!(
+        std::fs::read_to_string(&dst_skill).expect("read installed SKILL.md"),
+        BUILTIN_SKILL_MD
+    );
+    for &(name, embedded) in BUILTIN_SIBLING_DOCS {
+        let path = dst_builtin.path().join("phone").join(name);
+        assert!(path.is_file(), "missing {name}");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read installed sibling"),
+            embedded
+        );
+    }
+
+    let partial_src = tempfile::tempdir().expect("partial_src");
+    std::fs::write(
+        partial_src.path().join("onboarding.md"),
+        "# Custom Onboarding\n",
+    )
+    .expect("write custom onboarding");
+    let dst_partial = tempfile::tempdir().expect("dst_partial");
+    let partial_skill = dst_partial.path().join("phone").join("SKILL.md");
+    let partial_files =
+        write_skill_bundle(&partial_skill, "# Custom Skill\n", Some(partial_src.path()))
+            .expect("partial install");
+    assert_eq!(partial_files.len(), 4);
+    assert_eq!(
+        std::fs::read_to_string(dst_partial.path().join("phone").join("onboarding.md"))
+            .expect("read custom"),
+        "# Custom Onboarding\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dst_partial.path().join("phone").join("install.md"))
+            .expect("read fallback install.md"),
+        BUILTIN_SIBLING_DOCS[1].1
+    );
+    assert_eq!(
+        std::fs::read_to_string(dst_partial.path().join("phone").join("setup-prompt.md"))
+            .expect("read fallback setup-prompt.md"),
+        BUILTIN_SIBLING_DOCS[2].1
+    );
+}
+
+#[test]
+fn load_skill_markdown_prefers_env_dir_over_candidates_and_falls_back_to_builtin() {
+    let env_dir = tempfile::tempdir().expect("env_dir");
+    let cand_dir = tempfile::tempdir().expect("cand_dir");
+    std::fs::write(env_dir.path().join("SKILL.md"), "# From Env\n").expect("write env");
+    std::fs::write(cand_dir.path().join("SKILL.md"), "# From Candidate\n").expect("write cand");
+
+    let from_env =
+        load_skill_markdown_from(Some(env_dir.path()), &[cand_dir.path().join("SKILL.md")]);
+    assert_eq!(from_env.source, "file");
+    assert_eq!(from_env.content, "# From Env\n");
+    assert_eq!(from_env.source_dir.as_deref(), Some(env_dir.path()));
+
+    let missing_dir = env_dir.path().join("nonexistent");
+    let from_cand =
+        load_skill_markdown_from(Some(&missing_dir), &[cand_dir.path().join("SKILL.md")]);
+    assert_eq!(from_cand.source, "file");
+    assert_eq!(from_cand.content, "# From Candidate\n");
+    assert_eq!(from_cand.source_dir.as_deref(), Some(cand_dir.path()));
+
+    let from_builtin = load_skill_markdown_from(Some(&missing_dir), &[]);
+    assert_eq!(from_builtin.source, "builtin");
+    assert_eq!(from_builtin.content, BUILTIN_SKILL_MD);
+    assert!(from_builtin.source_dir.is_none());
+}
+
+#[test]
+fn snapshot_interactive_filter_keeps_clickable_textviews_and_drops_inert_wrappers() {
+    use lusor_drivers::interact::SnapshotScreen;
+    use lusor_drivers::uiautomator::parse_uiautomator_hierarchy;
+    use lusor_format::{format_elements, FormatOptions};
+
+    let xml = r#"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="android:id/content" class="android.widget.FrameLayout" package="com.android.settings" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[0,0][1080,2400]">
+    <node index="0" text="Settings" resource-id="com.android.settings:id/header" class="android.widget.TextView" package="com.android.settings" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[48,80][1032,160]" />
+    <node index="1" text="Wi-Fi" resource-id="com.android.settings:id/title" class="android.widget.TextView" package="com.android.settings" content-desc="" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[48,200][1032,320]" />
+    <node index="2" text="Connected&#10;Tap for details" resource-id="com.android.settings:id/summary" class="android.widget.TextView" package="com.android.settings" content-desc="" checkable="false" checked="false" clickable="true" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[48,340][1032,460]" />
+    <node index="3" text="" resource-id="com.android.settings:id/more" class="android.widget.ImageView" package="com.android.settings" content-desc="More options" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[960,80][1040,160]" />
+    <node index="4" text="Search" resource-id="com.android.settings:id/search" class="android.widget.AutoCompleteTextView" package="com.android.settings" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[48,500][1032,600]" />
+  </node>
+</hierarchy>"#;
+
+    let screen_size = ScreenSize::new(1080, 2400);
+    let parsed = parse_uiautomator_hierarchy(xml, Some(screen_size));
+    let formatted = format_elements(&parsed.nodes, &FormatOptions::default());
+    assert!(formatted.elements.starts_with("Text escapes: "));
+
+    let elements: Vec<InteractElement> = parsed
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(idx, node)| {
+            let mut el = InteractElement::from_structured_node(node);
+            el.r#ref = Some(format!("e{idx}"));
+            el
+        })
+        .collect();
+
+    let snap = SnapshotScreen {
+        seq: 1,
+        size: parsed.screen,
+        app: parsed.package_name,
+        elements,
+        formatted: Some(formatted.elements),
+    };
+
+    let compact = format_snapshot_compact(&snap, true);
+    assert!(
+        !compact.contains("[e0]"),
+        "inert FrameLayout leaked: {compact}"
+    );
+    assert!(
+        !compact.contains("[e1]"),
+        "static TextView leaked: {compact}"
+    );
+    assert!(
+        compact.contains("[e2] text \"Wi-Fi\""),
+        "clickable TextView dropped: {compact}"
+    );
+    assert!(
+        compact.contains("[e3] text \"Connected\\nTap for details\""),
+        "clickable multiline TextView dropped: {compact}"
+    );
+    assert!(
+        compact.contains("[e4] image \"More options\""),
+        "clickable ImageView dropped: {compact}"
+    );
+    assert!(
+        compact.contains("[e5] input \"Search\""),
+        "AutoCompleteTextView dropped: {compact}"
+    );
+
+    let json_val = snapshot_to_json(&snap, true);
+    let refs: Vec<&str> = json_val["elements"]
+        .as_array()
+        .expect("elements array")
+        .iter()
+        .filter_map(|item| item.get("ref").and_then(Value::as_str))
+        .collect();
+    assert_eq!(refs, vec!["e2", "e3", "e4", "e5"]);
+
+    let ios_text_view = InteractElement {
+        r#ref: Some("e0".to_string()),
+        frame: [0, 0, 300, 120],
+        text: Some("Notes".to_string()),
+        desc: None,
+        id: None,
+        class: "XCUIElementTypeTextView".to_string(),
+        value: None,
+        range: None,
+        checked: Some(false),
+        selected: Some(false),
+        disabled: Some(false),
+    };
+    let inert_text_view = InteractElement {
+        r#ref: Some("e1".to_string()),
+        frame: [0, 0, 300, 44],
+        text: Some("Header".to_string()),
+        desc: None,
+        id: None,
+        class: "android.widget.TextView".to_string(),
+        value: None,
+        range: None,
+        checked: Some(false),
+        selected: Some(false),
+        disabled: Some(false),
+    };
+    assert!(crate::output::is_element_interactive(&ios_text_view));
+    assert!(!crate::output::is_element_interactive(&inert_text_view));
+}
+
+#[test]
+fn write_skill_bundle_same_source_and_dest_preserves_all_files() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let dest_dir = tmp.path().join("skills").join("phone");
+    let dst_skill = dest_dir.join("SKILL.md");
+
+    let initial = write_skill_bundle(&dst_skill, BUILTIN_SKILL_MD, None).expect("initial install");
+    assert_eq!(initial.len(), 4);
+
+    let custom_onboarding = "# Custom User Onboarding\nKeep this edit intact.\n";
+    std::fs::write(dest_dir.join("onboarding.md"), custom_onboarding)
+        .expect("write custom onboarding");
+
+    for _ in 0..2 {
+        let files = write_skill_bundle(&dst_skill, BUILTIN_SKILL_MD, Some(&dest_dir))
+            .expect("reinstall in place");
+        assert_eq!(files.len(), 4);
+    }
+
+    assert_eq!(
+        std::fs::read_to_string(&dst_skill).expect("read SKILL.md"),
+        BUILTIN_SKILL_MD
+    );
+    assert_eq!(
+        std::fs::read_to_string(dest_dir.join("onboarding.md")).expect("read onboarding.md"),
+        custom_onboarding
+    );
+    assert_eq!(
+        std::fs::read_to_string(dest_dir.join("install.md")).expect("read install.md"),
+        BUILTIN_SIBLING_DOCS[1].1
+    );
+    assert_eq!(
+        std::fs::read_to_string(dest_dir.join("setup-prompt.md")).expect("read setup-prompt.md"),
+        BUILTIN_SIBLING_DOCS[2].1
+    );
+}
+
+#[test]
+fn write_skill_bundle_blank_companion_falls_back_to_builtin() {
+    let src_dir = tempfile::tempdir().expect("src_dir");
+    std::fs::write(src_dir.path().join("onboarding.md"), "").expect("write empty onboarding");
+    std::fs::write(src_dir.path().join("install.md"), "   \n\t\n").expect("write blank install");
+    std::fs::write(src_dir.path().join("setup-prompt.md"), "# Custom Setup\n")
+        .expect("write custom setup");
+
+    let dst_root = tempfile::tempdir().expect("dst_root");
+    let dest_dir = dst_root.path().join("phone");
+    let dst_skill = dest_dir.join("SKILL.md");
+
+    let files = write_skill_bundle(&dst_skill, "# Custom Skill\n", Some(src_dir.path()))
+        .expect("install with blank companions");
+    assert_eq!(files.len(), 4);
+    assert_eq!(
+        std::fs::read_to_string(dest_dir.join("onboarding.md")).expect("read onboarding.md"),
+        BUILTIN_SIBLING_DOCS[0].1
+    );
+    assert_eq!(
+        std::fs::read_to_string(dest_dir.join("install.md")).expect("read install.md"),
+        BUILTIN_SIBLING_DOCS[1].1
+    );
+    assert_eq!(
+        std::fs::read_to_string(dest_dir.join("setup-prompt.md")).expect("read setup-prompt.md"),
+        "# Custom Setup\n"
+    );
+
+    std::fs::write(dest_dir.join("install.md"), "  \n").expect("blank out install in place");
+    write_skill_bundle(&dst_skill, "# Custom Skill\n", Some(&dest_dir))
+        .expect("reinstall restores blank companion");
+    assert_eq!(
+        std::fs::read_to_string(dest_dir.join("install.md")).expect("read restored install.md"),
+        BUILTIN_SIBLING_DOCS[1].1
+    );
+    assert_eq!(
+        std::fs::read_to_string(dest_dir.join("setup-prompt.md"))
+            .expect("read preserved setup-prompt.md"),
+        "# Custom Setup\n"
+    );
 }

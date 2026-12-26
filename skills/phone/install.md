@@ -4,33 +4,37 @@ This guide covers installing `phone-cli`, platform prerequisites on macOS, Linux
 
 ## Install phone-cli
 
-Install globally with npm (Node.js 22 or newer), run via `npx`, or use the install script or Homebrew from `https://github.com/lusor-ai/phone-cli`:
+Start with one of the working public install routes (Node.js 22 or newer for `npx` and `npm`, or direct macOS and Linux release archives from `https://github.com/lusor-ai/phone-cli/releases`):
 
 ```bash
-# npm (global) or npx
+# Run without a global install (public npm)
+npx -y phone-cli --version
+
+# Install globally with npm
 npm install -g phone-cli
-npx phone-cli --version
+phone --version
 
-# Install script
+# Install script for macOS and Linux (downloads verified GitHub Releases archives)
 curl -fsSL https://raw.githubusercontent.com/lusor-ai/phone-cli/main/install.sh | sh
-
-# Homebrew
-brew install lusor-ai/tap/phone-cli
-
 phone --version
 ```
 
-Both `phone` and `phone-cli` invoke the same binary.
+Both `phone` and `phone-cli` invoke the same binary. You can also download the macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`) or Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) archive directly from `https://github.com/lusor-ai/phone-cli/releases`.
+
+Current distribution caveats:
+
+- **Homebrew tap:** `lusor-ai/tap/phone-cli` is private for now, so `brew install lusor-ai/tap/phone-cli` is not publicly available yet. Use `npx -y phone-cli`, `npm install -g phone-cli`, or the GitHub Releases archives above.
+- **Windows:** Prebuilt Windows binaries are not yet included in the `v0.1.0` GitHub Release archives. Use macOS or Linux for prebuilt `v0.1.0` binaries, or build from source on Windows until Windows release archives ship.
 
 Native zero-Xcode iOS 27+ control is built directly into the single `phone` binary with no separate driver install required (`PHONE_IOS_DRIVER_BIN` remains available as an optional override). For older iOS versions or Simulators, `--wda-url <url>` works out of the box with WebDriverAgent over an isolated tunnel, `iproxy`, or iOS Simulator.
 
-Register the bundled agent skill after installing:
+Register the bundled agent skill for your client after installing:
 
 ```bash
-phone skill install
+phone skill install --agent <claude|codex|cursor|openclaw|hermes|pi> --scope user
 ```
 
-When `--agent` is omitted, `phone skill install` writes to `.agents/skills/phone/SKILL.md` by default. Target a specific agent, scope, or directory with `--agent <claude|codex|cursor|openclaw|hermes|pi>`, `--scope <user|project>`, and `--target <dir>`.
+When `--agent` is omitted, `phone skill install` writes to `.agents/skills/phone/SKILL.md` by default. Target a specific agent, scope, or custom client skill directory with `--agent <claude|codex|cursor|openclaw|hermes|pi>`, `--scope <user|project>`, and `--target <dir>`.
 
 ## Platform prerequisites
 
@@ -69,7 +73,9 @@ Log out and back in if you just added your user to `plugdev`, then reconnect the
 
 ### Windows
 
-- **Runtime:** Node.js 22 or newer (for npm/npx).
+Prebuilt Windows binaries are not yet included in the `v0.1.0` GitHub Release archives; the prerequisites below apply when building from source or once Windows release archives ship.
+
+- **Runtime:** Node.js 22 or newer (for npm/npx once Windows release archives ship).
 - **iPhone (iOS 27+):** Native iOS 27+ control is built directly into the single `phone` binary (with optional `PHONE_IOS_DRIVER_BIN` override). Install **Apple Devices** from the Microsoft Store (or Apple Mobile Device Support via iTunes for Windows) so Windows runs the Apple Mobile Device Service for USB discovery. Wi-Fi and Tailscale connections work over standard network access once paired.
 - **Android:** Install Android Platform Tools and add `platform-tools` to your `PATH`:
 

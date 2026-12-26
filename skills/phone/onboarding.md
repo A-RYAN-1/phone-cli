@@ -19,9 +19,9 @@ phone --version
 phone doctor
 ```
 
-You can also run commands without a global install by prefixing with `npx phone-cli`, or install via the script or Homebrew from `https://github.com/lusor-ai/phone-cli`.
+You can also run commands without a global install by prefixing with `npx -y phone-cli`, or install macOS and Linux release archives from `https://github.com/lusor-ai/phone-cli/releases`.
 
-If `phone doctor` reports a missing platform dependency or permission error, open `install.md` next to this file (or `https://github.com/lusor-ai/phone-cli` if sibling files are not present) and resolve it before continuing.
+If `phone doctor` reports a missing platform dependency or permission error, open `https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/install.md` and resolve it before continuing.
 
 ## Step 2: Choose one connection path
 
@@ -46,7 +46,7 @@ Walk the user through these steps:
 phone doctor ios
 ```
 
-If `phone doctor ios` flags an issue (locked screen, Trust prompt, Developer Mode, DDI mount, or host service), check `install.md` (or `https://github.com/lusor-ai/phone-cli`) for the exact fix.
+If `phone doctor ios` flags an issue (locked screen, Trust prompt, Developer Mode, DDI mount, or host service), check `https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/install.md` for the exact fix.
 
 For an older iPhone (pre-iOS 27) or an iOS Simulator, `--wda-url <url>` works out of the box with WebDriverAgent over an isolated tunnel, `iproxy`, or iOS Simulator.
 
@@ -66,7 +66,7 @@ Run the Android diagnostic check:
 phone doctor android
 ```
 
-If `adb` is missing, shows `unauthorized`, or hits a Wireless Debugging port mismatch, check `install.md` for the exact fix.
+If `adb` is missing, shows `unauthorized`, or hits a Wireless Debugging port mismatch, check `https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/install.md` for the exact fix.
 
 ### Path C: Lusor Cloud Phone (`--cloud`)
 
@@ -107,4 +107,4 @@ Once `phone snapshot` succeeds, ask the user if they also want `phone mcp` confi
 
 - For local zero-account MCP, configure `phone` with command `phone` and args `["mcp"]`.
 - For Lusor Cloud MCP, configure `phone` with command `phone` and args `["mcp", "--cloud"]` with `LUSOR_API_KEY` in the environment.
-- Read `setup-prompt.md` next to this file for exact Claude Code, Codex, Cursor, OpenClaw, Hermes, and Pi setup commands and configs.
+- Read `https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/setup-prompt.md` for exact Claude Code, Codex, Cursor, OpenClaw, Hermes, and Pi setup commands and configs.

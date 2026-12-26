@@ -117,7 +117,7 @@ For Lusor Cloud, set `"args"` to `["mcp", "--cloud"]` and provide `LUSOR_API_KEY
 
 ### Hermes
 
-Add the stdio server to `~/.hermes/config.yaml` with `trust: untrusted` so Hermes asks before mutating phone actions:
+Add the stdio server to `~/.hermes/config.yaml` with `trust: untrusted`. Setting `trust: untrusted` makes Hermes prompt for approval on read tools as well as mutating write actions, and approval-off modes can bypass it:
 
 ```yaml
 mcp_servers:

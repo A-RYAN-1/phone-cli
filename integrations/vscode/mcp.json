@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "phone": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "phone-cli", "mcp"]
+    }
+  }
+}

@@ -14,7 +14,7 @@ Pass `--scope project` instead of `--scope user` to install the skill only in th
 
 ## Wire local stdio MCP
 
-This directory includes `plugin.json` (with `com.nousresearch.hermes` set to `trust: "untrusted"`) and `mcp.json` (local stdio `phone mcp`, exposing `phone_devices`, `phone_doctor`, `phone_snapshot`, `phone_tap`, `phone_type`, `phone_swipe`, `phone_scroll`, `phone_press`, `phone_open`, `phone_screenshot`, and `phone_cdp`). Keeping `trust: "untrusted"` makes Hermes ask before running mutating phone actions.
+This directory includes `plugin.json` (with `com.nousresearch.hermes` set to `trust: "untrusted"`) and `mcp.json` (local stdio `phone mcp`, exposing `phone_devices`, `phone_doctor`, `phone_snapshot`, `phone_tap`, `phone_type`, `phone_swipe`, `phone_scroll`, `phone_press`, `phone_open`, `phone_screenshot`, and `phone_cdp`). Keeping `trust: "untrusted"` makes Hermes prompt for approval on read tools as well as mutating write actions, and approval-off modes can bypass it.
 
 To configure `~/.hermes/config.yaml` directly:
 

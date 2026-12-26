@@ -117,6 +117,37 @@ pub fn check_path_no_symlinks(path: str) needs { std.sys.Fs } fails { SessionErr
     }
 }
 
+priv fn verify_dir_private_mode(norm: str, st: std.sys.Stat) fails { SessionError } {
+    if st.kind == std.sys.FileKind.Symlink {
+        fail SessionError { code: "unsafe_path", message: "refusing symbolic link as session directory: '$norm'", exit_code: 2 }
+    }
+    if st.kind != std.sys.FileKind.Dir {
+        fail SessionError { code: "unsafe_path", message: "session directory is not a directory: '$norm'", exit_code: 2 }
+    }
+    if (st.mode & 0o077u16) != 0u16 {
+        fail SessionError {
+            code: "unsafe_path",
+            message: "refusing session directory with group/other permissions (expected 0700): '$norm'",
+            exit_code: 2,
+        }
+    }
+}
+
+priv fn verify_existing_private_sessions_dir(dir: str) needs { std.sys.Fs } fails { SessionError } {
+    check_path_no_symlinks(dir)?
+    let norm = std.path.normalize(dir)
+    let st = std.sys.Fs.lstat(norm) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == std.sys.IoKind.NotFound {
+                fail SessionError { code: "not_found", message: "no session directory found at '$norm'", exit_code: 2 }
+            }
+            let msg = kind.message()
+            fail SessionError { code: "io_error", message: "failed to inspect '$norm': $msg", exit_code: 1 }
+        }
+    }
+    verify_dir_private_mode(norm, st)?
+}
+
 priv fn ensure_private_sessions_dir(dir: str) needs { std.sys.Fs } fails { SessionError } {
     check_path_no_symlinks(dir)?
     let norm = std.path.normalize(dir)
@@ -156,6 +187,13 @@ priv fn ensure_private_sessions_dir(dir: str) needs { std.sys.Fs } fails { Sessi
         }
         i = next_slash
     }
+    let final_st = std.sys.Fs.lstat(norm) catch {
+        std.sys.IoError { kind, .. } => {
+            let msg = kind.message()
+            fail SessionError { code: "io_error", message: "failed to stat '$norm': $msg", exit_code: 1 }
+        }
+    }
+    verify_dir_private_mode(norm, final_st)?
 }
 
 /// Exclusive per-session advisory file lock held across load/execute/save and --stop.
@@ -470,7 +508,7 @@ pub fn encode_session_json(session: PersistedSession) -> str {
     std.json.format_pretty(raw) catch { std.json.Bad { .. } => raw }
 }
 
-/// Loads a persisted session from <sessions_dir>/<id>.json, refusing any symlink along the path.
+/// Loads a persisted session from <sessions_dir>/<id>.json, refusing unsafe session directories and symlinks.
 pub fn load_session(sessions_dir: str, id: str) -> PersistedSession needs { std.sys.Fs } fails { SessionError } {
     if !validate_session_id(id) {
         fail SessionError {
@@ -479,6 +517,7 @@ pub fn load_session(sessions_dir: str, id: str) -> PersistedSession needs { std.
             exit_code: 2,
         }
     }
+    verify_existing_private_sessions_dir(sessions_dir)?
     let path = std.path.join(sessions_dir, "$id.json")
     check_path_no_symlinks(path)?
     let st = std.sys.Fs.lstat(path) catch {

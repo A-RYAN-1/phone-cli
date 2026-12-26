@@ -13,14 +13,16 @@ phone snapshot
 
 You can also run without installing globally via `npx phone-cli devices`. Global installation provides both the `phone` binary and the `phone-cli` alias.
 
+In `v0.1.0`, prebuilt npm release binaries ship for macOS (`arm64`, `x64`) and Linux (`x64`). Windows and Linux (`arm64`) currently require building from source with Rust (`cargo build --release` from [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli)) until prebuilt release assets are published.
+
 ## Platform support
 
 `phone-cli` combines native iOS 27 accessibility tree and HID input, Android `adb` control across USB, Wi-Fi, and emulators, generational `{ ref, seq }` snapshot refs, built-in agent skills and MCP, and an optional `--cloud` flag in one CLI.
 
 | Target | Connection and OS | Screen reading and input | Browser CDP | Account and cost |
 | --- | --- | --- | --- | --- |
-| Real iPhone (iOS 27+) | USB, Wi-Fi, or Tailscale on macOS, Linux, and Windows, built directly into the single `phone` binary. No Xcode, WebDriverAgent, Apple Developer signing, or separate `phone-ios` binary required. | Reads the iOS accessibility tree directly with native HID touch and keyboard input, without capturing a Mac iPhone Mirroring window or relying on Vision OCR (unlike screen-mirroring tools for personal iPhone control). | Safari CDP | Free locally, no account, no model API key, no telemetry. |
-| Real Android and emulators | USB `adb`, Wireless Debugging or `adb connect` over Wi-Fi, and Android Emulators on macOS, Linux, and Windows. | Reads the Android UI accessibility tree with `{ ref, seq }` refs, plus ASCII and Unicode typing. | Chrome CDP | Free locally, no account, no model API key, no telemetry. |
+| Real iPhone (iOS 27+) | USB, Wi-Fi, or Tailscale built directly into the single `phone` binary. Prebuilt `v0.1.0` npm binaries ship for macOS (`arm64`, `x64`) and Linux (`x64`); build from source with Rust on Windows and Linux (`arm64`). No Xcode, WebDriverAgent, Apple Developer signing, or separate `phone-ios` binary required. | Reads the iOS accessibility tree directly with native HID touch and keyboard input, without capturing a Mac iPhone Mirroring window or relying on Vision OCR (unlike screen-mirroring tools for personal iPhone control). | Safari CDP | Free locally, no account, no model API key, no telemetry. |
+| Real Android and emulators | USB `adb`, Wireless Debugging or `adb connect` over Wi-Fi, and Android Emulators. Prebuilt `v0.1.0` npm binaries ship for macOS (`arm64`, `x64`) and Linux (`x64`); build from source with Rust on Windows and Linux (`arm64`). | Reads the Android UI accessibility tree with `{ ref, seq }` refs, plus ASCII and Unicode typing. | Chrome CDP | Free locally, no account, no model API key, no telemetry. |
 | Optional `--cloud` | Same flat control commands against hosted Lusor Cloud iPhones and Cloud Androids using `LUSOR_API_KEY`. | Same control commands, `{ ref, seq }` refs, and `phone mcp` tools for unattended or parallel runs. | `phone --cloud --device <id> cdp ws` returns the Cloud Android CDP WebSocket URL (`tabs`, `eval`, and `url` are local-only). | Optional Lusor Cloud account and credits when you pass `--cloud`. |
 
 Native iOS 27+ accessibility tree and HID input are built directly into the single `phone` binary (no Xcode, no WebDriverAgent, and no separate `phone-ios` binary required). `PHONE_IOS_DRIVER_BIN` remains an optional override, and `--wda-url <url>` remains available for older iOS runners or iOS Simulator.
@@ -30,7 +32,7 @@ Native iOS 27+ accessibility tree and HID input are built directly into the sing
 Paste this prompt into Claude Code, Codex, Cursor, OpenClaw, Hermes, or Pi:
 
 ```text
-Install phone-cli (`npm install -g phone-cli`), register the skill (`phone skill install`), run `phone doctor`, and walk me through connecting my iPhone (iOS 27+, no Xcode needed) or Android phone using the bundled onboarding.md next to the installed SKILL.md. Follow install.md if setup or connection fails.
+Install phone-cli (`npm install -g phone-cli`), register the skill for this client (`phone skill install --agent <claude|codex|cursor|openclaw|hermes|pi> --scope user`, or `phone skill install --target <client-skills-dir>` for another client skill path), run `phone doctor`, and walk me through connecting my iPhone or Android phone using https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/onboarding.md and https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/install.md.
 ```
 
 You can also inspect or install the skill directly for a specific agent. When `--agent` is omitted, `phone skill install` writes `.agents/skills/phone/SKILL.md` by default; pass `--target <dir>` to write to a custom directory:
@@ -127,13 +129,13 @@ Passing `--seq <n>` on `phone tap` or `phone type --ref` rejects stale refs when
 | `doctor` | `phone doctor [ios\|android\|cloud]` | Check driver health, transport readiness, and credentials for `ios`, `android`, or `cloud`. |
 | `snapshot` | `phone snapshot [-i]` (alias `phone tree`) | Read the active UI accessibility tree and stamp `seq` plus `e0..eN` element refs. Pass `-i` for interactive elements only. |
 | `tap` | `phone tap <ref> [--seq <n>]` / `phone tap <x> <y>` / `phone tap --text\|--desc\|--res <val> [--index <n>]` | Tap a snapshot ref with optional `seq` guard, exact coordinates, or a live 0-based selector. |
-| `type` | `phone type <text> [--ref <eN> [--seq <n>] \| --text\|--desc\|--res <val>] [--clear] [--submit]` | Enter ASCII or Unicode text into the focused field or a targeted element, with optional `seq` guard, clear, and submit. |
-| `swipe` | `phone swipe <x1> <y1> <x2> <y2> [--ms <n>]` / `phone swipe <up\|down\|left\|right>` | Perform a coordinate swipe with optional duration in milliseconds, or a directional swipe. |
+| `type` | `phone type <text> [--ref <eN> [--seq <n>] \| --text\|--desc\|--res <val> [--index <n>]] [--clear] [--submit]` | Enter ASCII or Unicode text into the focused field or a targeted element, with optional `seq` guard, 0-based selector `--index`, clear, and submit. |
+| `swipe` | `phone swipe <x1> <y1> <x2> <y2> [--ms <n>]` / `phone swipe <up\|down\|left\|right> [--ms <n>]` | Perform a coordinate swipe or a directional swipe, with optional duration in milliseconds (`--ms`). |
 | `scroll` | `phone scroll <up\|down\|left\|right> [--amount <0.05..0.95>]` | Scroll in a direction by a screen fraction (`0.05` to `0.95`, default `0.6`). |
-| `press` | `phone press <key>` | Send a key: `home`, `back` (Android), `enter`, `backspace`, `tab`, `escape`, `recent` (Android), `search`, `volume-up`, `volume-down`, or `power`. |
+| `press` | `phone press <key>` | Send a key: `home`, `back` (Android), `enter`, `backspace`, `tab`, `escape`, `up`, `down`, `left`, `right`, `recent` (Android), `search`, `volume-up`, `volume-down`, or `power`. |
 | `open` | `phone open <app-or-url>` | Launch an app by bundle ID, package name, or URL. |
 | `screenshot` | `phone screenshot [path] [--base64]` | Save a PNG screenshot to the given path or a default file path, or print base64-encoded PNG data with `--base64`. |
-| `cdp` | `phone cdp <tabs\|ws\|eval\|url>` | Inspect browser tabs, print WebSocket endpoints, evaluate JavaScript, or read the active URL locally over Safari or Chrome CDP. In `--cloud` mode, only `phone --cloud --device <id> cdp ws` is supported for Cloud Android (`tabs`, `eval`, and `url` are local-only). |
+| `cdp` | `phone cdp <tabs\|ws\|eval <expr>\|url [url]> [--port <n>] [--tab <id-or-index>]` | Inspect browser tabs, print WebSocket endpoints, evaluate a required JavaScript `<expr>`, or read (or navigate to an optional `[url]`) the active URL locally over Safari or Chrome CDP. In `--cloud` mode, only `phone --cloud --device <id> cdp ws` is supported for Cloud Android (`tabs`, `eval`, and `url` are local-only). |
 | `skill` | `phone skill [show\|install] [--agent claude\|codex\|cursor\|openclaw\|hermes\|pi] [--scope user\|project] [--target <dir>]` | Print or install the `phone-cli` agent skill for your coding agent (writes `.agents/skills/phone/SKILL.md` by default when `--agent` is omitted). |
 | `mcp` | `phone mcp` | Start the stdio JSON-RPC 2.0 MCP server exposing the 11 `phone_*` tools locally or with `--cloud`. |
 
@@ -141,9 +143,9 @@ Passing `--seq <n>` on `phone tap` or `phone type --ref` rejects stale refs when
 
 Local mode runs on your own iPhone, Android device, or emulator with no account and no model key. When you need unattended runs, clean wipes, or parallel phones, create `LUSOR_API_KEY` at [app.lusor.ai](https://app.lusor.ai) and pass `--cloud` to run control commands and `phone mcp` against Lusor Cloud iPhones and Cloud Androids (in `--cloud` mode, `cdp` supports `phone --cloud --device <id> cdp ws` for Cloud Android; `tabs`, `eval`, and `url` are local-only). Source lives at [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) and documentation lives at [docs.lusor.ai](https://docs.lusor.ai).
 
-## Experimental Blood companion
+## Contributing
 
-Default `phone-cli` is pure Rust and is the supported binary. For developers experimenting with [Blood](https://github.com/anomalyco/blood) (`0.0.22`), [`experimental/phone-cli-blood/`](experimental/phone-cli-blood/README.md) provides a 1.36 MiB pure-Blood local companion (Android `adb` and loopback `--wda-url`, zero Blood TLS/crypto, zero third-party dependencies) alongside reproducible 3-way TypeScript vs Rust vs Blood benchmarks in [`experimental/phone-cli-blood/BENCHMARKS.md`](experimental/phone-cli-blood/BENCHMARKS.md).
+Report a reproducible issue with sanitized command output at [github.com/lusor-ai/phone-cli/issues](https://github.com/lusor-ai/phone-cli/issues). To contribute an app skill, follow [CONTRIBUTING.md#app-skills](https://github.com/lusor-ai/lusor/blob/main/CONTRIBUTING.md#app-skills).
 
 ## Credits
 

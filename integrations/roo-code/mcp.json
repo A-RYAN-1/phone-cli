@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "phone": {
+      "command": "npx",
+      "args": ["-y", "phone-cli", "mcp"],
+      "disabled": false,
+      "alwaysAllow": []
+    }
+  }
+}

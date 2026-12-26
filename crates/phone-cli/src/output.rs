@@ -224,7 +224,7 @@ pub fn emit_error(err: &CliError, json_mode: bool) -> u8 {
     }
 }
 
-/// Returns `true` when an element is likely interactive (buttons, fields, switches, sliders, links, tabs).
+/// Returns `true` when an element is likely interactive based on its class and state alone.
 #[must_use]
 pub fn is_element_interactive(el: &InteractElement) -> bool {
     let lower = el.class.to_ascii_lowercase();
@@ -233,7 +233,11 @@ pub fn is_element_interactive(el: &InteractElement) -> bool {
         || lower.contains("textfield")
         || lower.contains("securetextfield")
         || lower.contains("searchfield")
-        || lower.contains("textview")
+        || lower.contains("textinput")
+        || lower.contains("autocompletetextview")
+        || lower.contains("checkedtextview")
+        || lower.contains("xcuielementtypetextview")
+        || lower == "uitextview"
         || lower.contains("switch")
         || lower.contains("checkbox")
         || lower.contains("radiobutton")
@@ -246,11 +250,54 @@ pub fn is_element_interactive(el: &InteractElement) -> bool {
         || lower.contains("menuitem")
         || lower.contains("cell")
     {
-        return !lower.ends_with("textview")
-            || el.checked == Some(true)
-            || el.selected == Some(true);
+        return true;
     }
     el.checked == Some(true) || el.selected == Some(true) || el.range.is_some()
+}
+
+/// Extracts per-element native interactivity flags when `screen.formatted` carries a 1-to-1
+/// `lusor-format` default tree (where interactive Android nodes carry a `[N]<Class ...` prefix).
+fn parse_formatted_interactivity(screen: &SnapshotScreen) -> Option<Vec<bool>> {
+    let formatted = screen.formatted.as_deref()?;
+    let mut lines = formatted.lines();
+    let first = lines.next()?;
+    let mut node_lines: Vec<&str> = Vec::with_capacity(screen.elements.len());
+    if !first.starts_with("Text escapes: ") {
+        node_lines.push(first);
+    }
+    node_lines.extend(lines);
+    if node_lines.len() != screen.elements.len() {
+        return None;
+    }
+
+    let mut flags = Vec::with_capacity(node_lines.len());
+    for line in node_lines {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('<') {
+            flags.push(false);
+        } else if let Some(rest) = trimmed.strip_prefix('[') {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0 && rest[digits..].starts_with("]<") {
+                flags.push(true);
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        }
+    }
+    Some(flags)
+}
+
+fn is_snapshot_element_interactive(
+    el: &InteractElement,
+    idx: usize,
+    native_flags: Option<&[bool]>,
+) -> bool {
+    native_flags
+        .and_then(|flags| flags.get(idx).copied())
+        .unwrap_or(false)
+        || is_element_interactive(el)
 }
 
 /// Maps a native widget class name to a short, token-efficient role label.
@@ -261,7 +308,13 @@ pub fn short_role(class: &str) -> &'static str {
         "password"
     } else if lower.contains("searchfield") || lower.contains("searchbar") {
         "search"
-    } else if lower.contains("edittext") || lower.contains("textfield") {
+    } else if lower.contains("edittext")
+        || lower.contains("textfield")
+        || lower.contains("textinput")
+        || lower.contains("autocompletetextview")
+        || lower.contains("xcuielementtypetextview")
+        || lower == "uitextview"
+    {
         "input"
     } else if lower.contains("checkbox") {
         "checkbox"
@@ -305,9 +358,13 @@ pub fn format_snapshot_compact(screen: &SnapshotScreen, interactive_only: bool) 
         let _ = write!(out, " screen={}x{}", size.width, size.height);
     }
 
+    let native_flags = interactive_only
+        .then(|| parse_formatted_interactivity(screen))
+        .flatten();
+
     let mut shown = 0usize;
     for (idx, el) in screen.elements.iter().enumerate() {
-        if interactive_only && !is_element_interactive(el) {
+        if interactive_only && !is_snapshot_element_interactive(el, idx, native_flags.as_deref()) {
             continue;
         }
         let ref_tok = el.r#ref.as_deref().unwrap_or("");
@@ -355,11 +412,16 @@ pub fn format_snapshot_compact(screen: &SnapshotScreen, interactive_only: bool) 
 /// Serializes a [`SnapshotScreen`] into structured JSON, optionally filtering to interactive elements.
 #[must_use]
 pub fn snapshot_to_json(screen: &SnapshotScreen, interactive_only: bool) -> Value {
+    let native_flags = interactive_only
+        .then(|| parse_formatted_interactivity(screen))
+        .flatten();
     let elements: Vec<Value> = screen
         .elements
         .iter()
         .enumerate()
-        .filter(|(_, el)| !interactive_only || is_element_interactive(el))
+        .filter(|(idx, el)| {
+            !interactive_only || is_snapshot_element_interactive(el, *idx, native_flags.as_deref())
+        })
         .map(|(idx, el)| element_to_json(el, idx))
         .collect();
 

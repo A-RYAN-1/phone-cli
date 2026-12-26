@@ -1,0 +1,38 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.lusor-ai/phone-cli",
+  "title": "phone-cli",
+  "description": "Control real iOS 27+ iPhones without Xcode and Androids locally or on Lusor Cloud via stdio MCP.",
+  "version": "0.1.1",
+  "websiteUrl": "https://github.com/lusor-ai/phone-cli",
+  "repository": {
+    "url": "https://github.com/lusor-ai/phone-cli",
+    "source": "github",
+    "id": "1511747999"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "phone-cli",
+      "version": "0.1.1",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "LUSOR_API_KEY",
+          "description": "Optional API key from app.lusor.ai when targeting Lusor Cloud Phones with --cloud.",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

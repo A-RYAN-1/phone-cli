@@ -8,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const pkg = require("../package.json");
-const VERSION = process.env.PHONE_CLI_VERSION || pkg.version || "0.1.0";
+const VERSION = process.env.PHONE_CLI_VERSION || pkg.version || "0.1.1";
 const REPO_BASE =
   process.env.PHONE_CLI_BASE_URL ||
   "https://github.com/lusor-ai/phone-cli/releases/download";
@@ -44,6 +44,14 @@ const TARGET_MAP = {
 function fileExists(p) {
   try {
     return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function dirExists(p) {
+  try {
+    return fs.statSync(p).isDirectory();
   } catch {
     return false;
   }
@@ -183,8 +191,18 @@ async function main() {
   const target = resolvePlatformTarget();
   const binPath = findLocalBinary(target.bin) || (await ensureDownloadedBinary(target));
 
+  const bundledSkillsDir = path.join(__dirname, "..", "skills", "phone");
+  const hasExplicitSkillsDir = Boolean(
+    process.env.PHONE_CLI_SKILLS_DIR && process.env.PHONE_CLI_SKILLS_DIR.trim(),
+  );
+  const env =
+    hasExplicitSkillsDir || !dirExists(bundledSkillsDir)
+      ? process.env
+      : { ...process.env, PHONE_CLI_SKILLS_DIR: bundledSkillsDir };
+
   const res = spawnSync(binPath, process.argv.slice(2), {
     stdio: "inherit",
+    env,
   });
 
   if (res.error) {

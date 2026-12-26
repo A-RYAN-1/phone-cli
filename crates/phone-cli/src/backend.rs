@@ -10,8 +10,8 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lusor_drivers::adb::{
-    android_keycode_for_name, android_keycode_for_press_key, validate_text, AdbClient,
-    AdbConnection, AdbDevice, AdbError,
+    android_keycode_for_name, android_keycode_for_press_key, validate_open_url, validate_text,
+    AdbClient, AdbConnection, AdbDevice, AdbError,
 };
 use lusor_drivers::interact::{
     FillDispatch, Frame, InteractBackend, InteractElement, InteractEngine, InteractError, Point,
@@ -1335,24 +1335,46 @@ fn adb_screencap(serial: &str) -> Result<Vec<u8>, CliError> {
     Ok(out.stdout)
 }
 
-fn adb_open_url(serial: Option<&str>, url: &str) -> Result<(), String> {
+pub(crate) fn single_quote_sh(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('\'');
+    for ch in value.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+pub(crate) fn adb_open_url_args(serial: Option<&str>, url: &str) -> Result<Vec<String>, String> {
     if url.contains('\0') || url.chars().any(char::is_control) {
         return Err("URL contains invalid control characters".to_string());
     }
-    let mut cmd = Command::new("adb");
+    validate_open_url(url).map_err(|err| err.to_string())?;
+    let mut args = Vec::with_capacity(if serial.is_some() { 9 } else { 7 });
     if let Some(s) = serial {
-        cmd.args(["-s", s]);
+        args.push("-s".to_string());
+        args.push(s.to_string());
     }
-    let out = cmd
-        .args([
-            "shell",
-            "am",
-            "start",
-            "-a",
-            "android.intent.action.VIEW",
-            "-d",
-            url,
-        ])
+    args.extend([
+        "shell".to_string(),
+        "am".to_string(),
+        "start".to_string(),
+        "-a".to_string(),
+        "android.intent.action.VIEW".to_string(),
+        "-d".to_string(),
+        single_quote_sh(url),
+    ]);
+    Ok(args)
+}
+
+fn adb_open_url(serial: Option<&str>, url: &str) -> Result<(), String> {
+    let args = adb_open_url_args(serial, url)?;
+    let out = Command::new("adb")
+        .args(&args)
         .output()
         .map_err(|err| format!("failed to run adb am start: {err}"))?;
     if !out.status.success() {

@@ -627,6 +627,7 @@ impl IosNativeBackend for InProcessIosNativeDriver {
             .map_err(|e| e.to_string())?;
         let (w, h) = session.phone.points();
         let fallback_size = points_to_screen_size(w, h);
+        let _guard = self.rt.enter();
         let front_bundle = session
             .front_reader()
             .front_app()

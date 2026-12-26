@@ -188,6 +188,77 @@ test "session lock returns busy on contention and rejects symlinks under MemFs" 
     }
 }
 
+test "session directory accepts 0700 owned by current user and rejects 0755/0777 before state read or lock" {
+    provide { std.sys.SystemFs } {
+        let (pid, seq) = std.sys.Fs.temp_seed("phone-cli-sess-test")
+        let base = "/tmp/phone-cli-blood-sess-test-$pid-$seq"
+        std.sys.Fs.create_dir_mode(base, 0o700)?
+
+        let priv_dir = std.path.join(base, "priv-700")
+        std.sys.Fs.create_dir_mode(priv_dir, 0o700)?
+        let sess = PersistedSession {
+            id: "ok-1",
+            platform: Platform.Android,
+            device: "emulator-5554",
+            seq: 1,
+        }
+        let lock = acquire_session_lock(priv_dir, "ok-1")?
+        release_session_lock(move lock)
+        save_session(priv_dir, sess)?
+        let loaded = load_session(priv_dir, "ok-1")?
+        assert loaded.id == "ok-1"
+        assert loaded.device == "emulator-5554"
+
+        let shared_755 = std.path.join(base, "shared-755")
+        std.sys.Fs.create_dir_mode(shared_755, 0o755)?
+        let planted_json = encode_session_json(PersistedSession {
+            id: "victim",
+            platform: Platform.Android,
+            device: "attacker-device",
+            seq: 9,
+        })
+        std.sys.Fs.write_atomic(std.path.join(shared_755, "victim.json"), planted_json)?
+
+        let load_755_refused = false
+        try {
+            let _ = load_session_optional(shared_755, "victim")?
+        } catch {
+            SessionError { code, exit_code, .. } => {
+                load_755_refused = code == "unsafe_path" && exit_code == 2
+            }
+        }
+        assert load_755_refused
+
+        let lock_755_refused = false
+        try {
+            let l = acquire_session_lock(shared_755, "victim")?
+            release_session_lock(move l)
+        } catch {
+            SessionError { code, exit_code, .. } => {
+                lock_755_refused = code == "unsafe_path" && exit_code == 2
+            }
+        }
+        assert lock_755_refused
+        assert !(std.sys.Fs.exists(std.path.join(shared_755, "victim.lock"))?)
+
+        let shared_777 = std.path.join(base, "shared-777")
+        std.sys.Fs.create_dir_mode(shared_777, 0o777)?
+        let lock_777_refused = false
+        try {
+            let l = acquire_session_lock(shared_777, "victim")?
+            release_session_lock(move l)
+        } catch {
+            SessionError { code, exit_code, .. } => {
+                lock_777_refused = code == "unsafe_path" && exit_code == 2
+            }
+        }
+        assert lock_777_refused
+        assert !(std.sys.Fs.exists(std.path.join(shared_777, "victim.lock"))?)
+
+        std.sys.Fs.remove_tree(base)?
+    }
+}
+
 test "adb text validator rejects empty and NUL bytes" {
     validate_adb_text("hello world")?
     let empty_err = false

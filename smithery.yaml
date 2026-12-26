@@ -1,0 +1,37 @@
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    required: []
+    properties:
+      cloud:
+        type: boolean
+        default: false
+        description: Target Lusor Cloud Phones instead of a local device.
+      device:
+        type: string
+        description: Optional device identifier to target.
+      lusorApiKey:
+        type: string
+        description: Optional API key from app.lusor.ai when targeting Lusor Cloud Phones with --cloud.
+  commandFunction: |-
+    (config) => {
+      const cfg = config || {};
+      const args = ["-y", "phone-cli", "mcp"];
+      if (cfg.cloud) {
+        args.push("--cloud");
+      }
+      if (typeof cfg.device === "string" && cfg.device.trim().length > 0) {
+        args.push("--device", cfg.device.trim());
+      }
+      const env = {};
+      if (typeof cfg.lusorApiKey === "string" && cfg.lusorApiKey.trim().length > 0) {
+        env.LUSOR_API_KEY = cfg.lusorApiKey.trim();
+      }
+      return {
+        command: "npx",
+        args,
+        env,
+      };
+    }
+  exampleConfig: {}

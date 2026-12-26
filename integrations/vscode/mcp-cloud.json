@@ -1,0 +1,20 @@
+{
+  "inputs": [
+    {
+      "type": "promptString",
+      "id": "lusor-api-key",
+      "description": "Lusor API key from https://app.lusor.ai",
+      "password": true
+    }
+  ],
+  "servers": {
+    "phone": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "phone-cli", "mcp", "--cloud"],
+      "env": {
+        "LUSOR_API_KEY": "${input:lusor-api-key}"
+      }
+    }
+  }
+}
