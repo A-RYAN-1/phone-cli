@@ -6,7 +6,7 @@ Claude Plugin Directory bundle for [`phone-cli`](https://github.com/lusor-ai/pho
 
 - Adds the `phone` skill and `/phone-cli:phone` command so Claude Code runs explicit, user-requested `phone` CLI commands over Bash while you build and test your own mobile apps.
 - Inspects native UI accessibility trees with generational `{ ref, seq }` element references (`phone snapshot -i --json`), captures screenshots (`phone screenshot`), records QA sessions (`phone record`), opens a local live viewer (`phone live`), and attaches to Safari or Chrome WebViews (`phone browser`).
-- Runs individual explicit UI test steps (`phone tap`, `phone fill`, `phone press`, `phone scroll`, `phone open`) only when you ask to verify a flow on a connected test device.
+- Runs individual explicit UI test steps (`phone tap`, `phone type`, `phone press`, `phone scroll`, `phone open`) only when you ask to verify a flow on a connected test device.
 
 ## Supported targets, permissions, and data handling
 

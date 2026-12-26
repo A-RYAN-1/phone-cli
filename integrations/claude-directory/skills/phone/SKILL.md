@@ -44,7 +44,7 @@ phone screenshot ./screen.png
 ```bash
 phone open com.example.myapp
 phone tap e3 --seq 1
-phone fill e5 "test@example.com" --seq 2
+phone type "test@example.com" --ref e5 --seq 2 --clear
 phone press back
 phone press home
 phone scroll down
@@ -58,9 +58,8 @@ If the UI changed between reading and acting, `phone` returns `stale_ref` with a
 phone browser tabs --json
 phone browser url --json
 phone browser eval "document.title"
-phone live
-phone record start ./qa-session.mp4
-phone record stop
+phone live --read-only
+phone record --out ./qa-recording --max-steps 30 --interval-ms 1000 --sanitize
 ```
 
 ## Data handling
