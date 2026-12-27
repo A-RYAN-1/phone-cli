@@ -28,7 +28,7 @@ Commands:
   type <text> [options]                Type text into focused field or target element
   swipe <dir|x1 y1 x2 y2>              Swipe by direction or coordinates
   scroll <up|down|left|right>          Scroll the screen by direction and amount
-  press <key>                          Press a hardware or keyboard key
+  press <key>                          Press a hardware, keyboard, TV remote, or watch key
   open <app-or-url>                    Open an app alias, bundle/package ID, or URL
   screenshot [path] [--base64]         Capture the screen as PNG
   browser (cdp) <tabs|ws|url|eval|call> Inspect iOS 27+ Safari/WebView or Android Chrome/WebView
@@ -45,6 +45,8 @@ Global Options (accepted anywhere):
   -d, --device <id-or-name>            Target device ID, custom alias, or display name
   --platform <ios|android>             Force mobile platform
   --wda-url <url>                      Optional iPhone WebDriverAgent URL (tunnel, iproxy, simulator)
+  --vphone-sock <path>                 Optional local vphone-cli 3.x Unix socket (vphone.sock)
+  --vphone-url <url>                   Optional loopback vphone-cli 3.x HTTP API URL
   --cloud                              Run against Lusor Cloud Phones (requires LUSOR_API_KEY)
   --session, --id <name>               Session name (auto-defaults per device)
   --format <compact|markdown|json>     Output format (alias: md for markdown)
@@ -139,6 +141,10 @@ pub struct GlobalOptions {
     pub platform: Option<Platform>,
     /// Explicit iPhone `WebDriverAgent` URL.
     pub wda_url: Option<String>,
+    /// Explicit local `vphone-cli` 3.x Unix domain socket path (`vphone.sock`).
+    pub vphone_sock: Option<String>,
+    /// Explicit loopback `vphone-cli` 3.x HTTP API base URL (`http://127.0.0.1:<port>`).
+    pub vphone_url: Option<String>,
     /// Route commands to Lusor Cloud instead of local drivers.
     pub cloud: bool,
     /// Session identifier persisted in `~/.phone-cli/sessions/<key>.json`.
@@ -335,6 +341,8 @@ pub enum SkillAgent {
     Codex,
     /// Cursor IDE.
     Cursor,
+    /// Gemini CLI.
+    Gemini,
     /// `OpenClaw`.
     OpenClaw,
     /// Hermes agent.
@@ -354,13 +362,14 @@ impl SkillAgent {
             "claude" => Ok(Self::Claude),
             "codex" => Ok(Self::Codex),
             "cursor" => Ok(Self::Cursor),
+            "gemini" => Ok(Self::Gemini),
             "openclaw" => Ok(Self::OpenClaw),
             "hermes" => Ok(Self::Hermes),
             "pi" => Ok(Self::Pi),
             other => Err(CliError::bad_request(
                 "bad_request",
                 format!(
-                    "unknown --agent \"{other}\": expected claude, codex, cursor, openclaw, hermes, or pi"
+                    "unknown --agent \"{other}\": expected claude, codex, cursor, gemini, openclaw, hermes, or pi"
                 ),
             )),
         }
@@ -373,6 +382,7 @@ impl SkillAgent {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Cursor => "cursor",
+            Self::Gemini => "gemini",
             Self::OpenClaw => "openclaw",
             Self::Hermes => "hermes",
             Self::Pi => "pi",
@@ -1013,6 +1023,14 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
                 let val = take_next_value(args, &mut idx, arg)?;
                 set_unique(&mut global.wda_url, val, "--wda-url")?;
             }
+            "--vphone-sock" => {
+                let val = take_next_value(args, &mut idx, arg)?;
+                set_unique(&mut global.vphone_sock, val, "--vphone-sock")?;
+            }
+            "--vphone-url" => {
+                let val = take_next_value(args, &mut idx, arg)?;
+                set_unique(&mut global.vphone_url, val, "--vphone-url")?;
+            }
             "--session" | "--id" => {
                 let val = take_next_value(args, &mut idx, arg)?;
                 set_unique(&mut global.session, val, "--session")?;
@@ -1065,6 +1083,20 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
                         "--wda-url",
                     )?;
                     idx += 1;
+                } else if let Some(val) = arg.strip_prefix("--vphone-sock=") {
+                    set_unique(
+                        &mut global.vphone_sock,
+                        require_non_empty(val, "--vphone-sock")?,
+                        "--vphone-sock",
+                    )?;
+                    idx += 1;
+                } else if let Some(val) = arg.strip_prefix("--vphone-url=") {
+                    set_unique(
+                        &mut global.vphone_url,
+                        require_non_empty(val, "--vphone-url")?,
+                        "--vphone-url",
+                    )?;
+                    idx += 1;
                 } else if let Some(val) = arg
                     .strip_prefix("--session=")
                     .or_else(|| arg.strip_prefix("--id="))
@@ -1108,6 +1140,19 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
         global.json = fmt == OutputFormat::Json;
         global.format = fmt;
         global.format_explicit = true;
+    }
+
+    if global.vphone_sock.is_some() && global.vphone_url.is_some() {
+        return Err(CliError::bad_request(
+            "bad_request",
+            "cannot combine --vphone-sock with --vphone-url; pass only one",
+        ));
+    }
+    if global.wda_url.is_some() && (global.vphone_sock.is_some() || global.vphone_url.is_some()) {
+        return Err(CliError::bad_request(
+            "bad_request",
+            "cannot combine --wda-url with --vphone-sock or --vphone-url; pass only one",
+        ));
     }
 
     if want_version {
@@ -1175,15 +1220,15 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
 #[must_use]
 pub fn usage_for(verb: Option<&str>) -> &'static str {
     match verb {
-        Some("devices") => "Usage: phone devices [--cloud] [--wda-url <url>] [--json]\n       phone devices rename <id-or-name> <new-name>   (alias: name)\n       phone devices rename <id-or-name> --clear\n       phone devices unname <id-or-name>\n       phone devices wifi [id-or-name]                (alias: enable-wifi)\n",
-        Some("doctor") => "Usage: phone doctor [ios|android|cloud] [--wda-url <url>] [--cloud] [--json]\n",
+        Some("devices") => "Usage: phone devices [--cloud] [--wda-url <url>] [--vphone-sock <path> | --vphone-url <url>] [--json]\n       phone devices rename <id-or-name> <new-name>   (alias: name)\n       phone devices rename <id-or-name> --clear\n       phone devices unname <id-or-name>\n       phone devices wifi [id-or-name]                (alias: enable-wifi)\n",
+        Some("doctor") => "Usage: phone doctor [ios|android|cloud] [--wda-url <url>] [--vphone-sock <path> | --vphone-url <url>] [--cloud] [--json]\n",
         Some("snapshot" | "tree") => "Usage: phone snapshot [--interactive|-i] [--screenshot [path]] [--base64] [--format <compact|markdown|json>] [--device <id-or-name>] [--platform <ios|android>] [--cloud] [--json]\n",
         Some("read") => "Usage: phone read [--interactive|-i] [--screenshot [path]] [--base64] [--format <compact|markdown|json>] [--device <id-or-name>] [--platform <ios|android>] [--cloud] [--json]\n",
         Some("tap") => "Usage: phone tap <ref> [--seq <n>]\n       phone tap <x> <y>\n       phone tap --text|--desc|--res <val> [--index <n>]\n",
         Some("type") => "Usage: phone type <text> [--ref <eN> [--seq <n>] | --text|--desc|--res <val> [--index <n>]] [--clear] [--submit]\n",
         Some("swipe") => "Usage: phone swipe <up|down|left|right> [--ms <n>]\n       phone swipe <x1> <y1> <x2> <y2> [--ms <n>]\n",
         Some("scroll") => "Usage: phone scroll <up|down|left|right> [--amount <0.05..0.95>]\n",
-        Some("press") => "Usage: phone press <home|back|enter|backspace|tab|escape|up|down|left|right|recent|search|volume-up|volume-down|power>\n",
+        Some("press") => "Usage: phone press <key>\n\nCore keys: home, back, enter, backspace, tab, escape, up, down, left, right, recent, search, volume-up, volume-down, power\nTV / D-pad / media keys: dpad_up (up), dpad_down (down), dpad_left (left), dpad_right (right), dpad_center (select, ok), menu, play_pause, media_play, media_pause, media_next, media_prev, rewind, fast_forward, channel_up, channel_down, mute, captions, guide, info\nWear OS / Watch keys: stem_primary (crown, watch_button), stem_1, stem_2, stem_3, sleep, wakeup\n",
         Some("open") => "Usage: phone open <app-name|bundle-id|package-name|url>\n",
         Some("screenshot") => "Usage: phone screenshot [path] [--base64]\n",
         Some("browser" | "cdp") => "Usage: phone browser <tabs|ws|url [new-url]|eval <js>|call <method> [params-json]> [--port <n>] [--tab <id-or-index>] [--protocol <webkit|cdp>] [--cdp-compat]\n       (alias: phone cdp ...)\n",
@@ -1193,7 +1238,7 @@ pub fn usage_for(verb: Option<&str>) -> &'static str {
         Some("record") => "Usage: phone record [--out <dir>] [--max-steps <1..500>] [--interval-ms <200..10000>] [--duration-s <1..600>] [--video] [--audio] [--audio-device <name>] [--sanitize] [--script] [--device <id>] [--platform <ios|android>] [--wda-url <url>] [--format <compact|markdown|json>] [--json]\n",
         Some("watch") => "Usage: phone watch <recording-dir-or-video> [--ocr auto|tesseract|byok|none] [--transcribe auto|whisper|none] [--byok-url <url>] [--byok-model <name>] [--max-frames <1..500>] [--fps <0.1..10.0>] [--loop-threshold <2..20>] [--out <path>] [--format <compact|markdown|json>] [--json]\n",
         Some("wda") => "Usage: phone wda setup [--simulator] [--team <id>] [--bundle-prefix <id>] [--wda-source <dir>] [--rebuild] [--timeout-s <5..600>] [--device <udid>] [--json]\n       phone wda start [--port <1..65535>] [--simulator] [--team <id>] [--bundle-prefix <id>] [--wda-source <dir>] [--rebuild] [--foreground] [--timeout-s <5..600>] [--device <udid>] [--json]\n       phone wda stop [--port <1..65535>] [--timeout-s <5..600>] [--json]\n       phone wda status [--port <1..65535>] [--json]\n",
-        Some("skill") => "Usage: phone skill [show|install] [--agent claude|codex|cursor|openclaw|hermes|pi] [--scope user|project] [--target <dir>]\n",
+        Some("skill") => "Usage: phone skill [show|install] [--agent claude|codex|cursor|gemini|openclaw|hermes|pi] [--scope user|project] [--target|--dir <dir>]\n",
         Some("mcp") => "Usage: phone mcp [--device <id>] [--platform <ios|android>] [--wda-url <url>] [--cloud]\n",
         _ => ROOT_USAGE,
     }
@@ -1896,10 +1941,40 @@ pub fn normalize_press_key_name(raw: &str) -> Result<String, CliError> {
         "backspace" | "delete" | "del" => "backspace",
         "tab" => "tab",
         "escape" | "esc" => "escape",
-        "up" | "arrow-up" | "arrow_up" | "arrowup" => "up",
-        "down" | "arrow-down" | "arrow_down" | "arrowdown" => "down",
-        "left" | "arrow-left" | "arrow_left" | "arrowleft" => "left",
-        "right" | "arrow-right" | "arrow_right" | "arrowright" => "right",
+        "up" | "arrow-up" | "arrow_up" | "arrowup" | "dpad_up" | "dpad-up" => "up",
+        "down" | "arrow-down" | "arrow_down" | "arrowdown" | "dpad_down" | "dpad-down" => "down",
+        "left" | "arrow-left" | "arrow_left" | "arrowleft" | "dpad_left" | "dpad-left" => "left",
+        "right" | "arrow-right" | "arrow_right" | "arrowright" | "dpad_right" | "dpad-right" => {
+            "right"
+        }
+        "dpad_center" | "dpad-center" | "dpadcenter" | "select" | "ok" => "dpad_center",
+        "menu" => "menu",
+        "play_pause" | "play-pause" | "playpause" | "media_play_pause" | "media-play-pause" => {
+            "play_pause"
+        }
+        "media_play" | "media-play" | "play" => "media_play",
+        "media_pause" | "media-pause" | "pause" => "media_pause",
+        "media_next" | "media-next" | "next" => "media_next",
+        "media_prev" | "media-prev" | "media_previous" | "media-previous" | "prev" | "previous" => {
+            "media_prev"
+        }
+        "rewind" | "media_rewind" | "media-rewind" => "rewind",
+        "fast_forward" | "fast-forward" | "fastforward" | "ff" | "media_fast_forward"
+        | "media-fast-forward" => "fast_forward",
+        "channel_up" | "channel-up" | "ch_up" | "ch-up" => "channel_up",
+        "channel_down" | "channel-down" | "ch_down" | "ch-down" => "channel_down",
+        "mute" | "volume_mute" | "volume-mute" => "mute",
+        "captions" | "cc" | "subtitles" => "captions",
+        "guide" | "tv_guide" | "tv-guide" => "guide",
+        "info" => "info",
+        "stem_primary" | "stem-primary" | "crown" | "watch_button" | "watch-button" => {
+            "stem_primary"
+        }
+        "stem_1" | "stem-1" => "stem_1",
+        "stem_2" | "stem-2" => "stem_2",
+        "stem_3" | "stem-3" => "stem_3",
+        "sleep" => "sleep",
+        "wakeup" | "wake_up" | "wake-up" | "wake" => "wakeup",
         "recent" | "recents" | "app_switcher" | "app-switcher" => "recent",
         "search" => "search",
         "volume-up" | "volume_up" | "vol-up" | "volup" => "volume-up",
@@ -1909,7 +1984,7 @@ pub fn normalize_press_key_name(raw: &str) -> Result<String, CliError> {
             return Err(CliError::bad_request(
                 "bad_request",
                 format!(
-                    "unsupported key \"{other}\": expected home, back, enter, backspace, tab, escape, up, down, left, right, recent, search, volume-up, volume-down, or power"
+                    "unsupported key \"{other}\": expected core keys (home, back, enter, backspace, tab, escape, up, down, left, right, recent, search, volume-up, volume-down, power), TV/D-pad keys (dpad_up, dpad_down, dpad_left, dpad_right, dpad_center, select, ok, menu, play_pause, media_play, media_pause, media_next, media_prev, rewind, fast_forward, channel_up, channel_down, mute, captions, guide, info), or watch keys (stem_primary, crown, watch_button, stem_1, stem_2, stem_3, sleep, wakeup)"
                 ),
             ));
         }
@@ -3275,8 +3350,17 @@ fn parse_skill(args: &[String]) -> Result<SkillAction, CliError> {
         } else if arg == "--scope" || arg.starts_with("--scope=") {
             let val = take_opt_value(args, &mut idx, "--scope")?;
             scope = SkillScope::parse(&val)?;
-        } else if arg == "--target" || arg.starts_with("--target=") {
-            let val = take_opt_value(args, &mut idx, "--target")?;
+        } else if arg == "--target"
+            || arg.starts_with("--target=")
+            || arg == "--dir"
+            || arg.starts_with("--dir=")
+        {
+            let flag = if arg.starts_with("--dir") {
+                "--dir"
+            } else {
+                "--target"
+            };
+            let val = take_opt_value(args, &mut idx, flag)?;
             set_unique(&mut target, val, "--target")?;
         } else if arg.starts_with('-') {
             return Err(CliError::bad_request(
@@ -3299,7 +3383,7 @@ fn parse_skill(args: &[String]) -> Result<SkillAction, CliError> {
             if agent.is_some() || target.is_some() {
                 return Err(CliError::bad_request(
                     "bad_request",
-                    "--agent and --target are only valid with `phone skill install`",
+                    "--agent, --target, and --dir are only valid with `phone skill install`",
                 ));
             }
             Ok(SkillAction::Show)

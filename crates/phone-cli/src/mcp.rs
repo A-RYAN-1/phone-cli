@@ -258,6 +258,28 @@ pub fn parse_mcp_tool_call(
             global.wda_url = Some(wda.trim().to_string());
         }
     }
+    if let Some(sock) = args.get("vphoneSock").and_then(Value::as_str) {
+        if !sock.trim().is_empty() {
+            global.vphone_sock = Some(sock.trim().to_string());
+        }
+    }
+    if let Some(url) = args.get("vphoneUrl").and_then(Value::as_str) {
+        if !url.trim().is_empty() {
+            global.vphone_url = Some(url.trim().to_string());
+        }
+    }
+    if global.vphone_sock.is_some() && global.vphone_url.is_some() {
+        return Err(CliError::bad_request(
+            "bad_request",
+            "cannot combine vphoneSock with vphoneUrl; pass only one",
+        ));
+    }
+    if global.wda_url.is_some() && (global.vphone_sock.is_some() || global.vphone_url.is_some()) {
+        return Err(CliError::bad_request(
+            "bad_request",
+            "cannot combine wdaUrl with vphoneSock or vphoneUrl; pass only one",
+        ));
+    }
     if let Some(cloud) = args.get("cloud").and_then(Value::as_bool) {
         global.cloud = cloud;
     }
@@ -268,7 +290,15 @@ pub fn parse_mcp_tool_call(
     }
 
     let cmd = match tool_name {
-        "phone_devices" => Command::Devices(DevicesAction::List),
+        "phone_devices" => {
+            if let Some(raw_fmt) = args.get("format").and_then(Value::as_str) {
+                let fmt = OutputFormat::parse(raw_fmt)?;
+                global.format = fmt;
+                global.format_explicit = true;
+                global.json = fmt == OutputFormat::Json;
+            }
+            Command::Devices(DevicesAction::List)
+        }
         "phone_doctor" => {
             let target = match args.get("target").and_then(Value::as_str) {
                 None | Some("" | "all") => DoctorTarget::All,
@@ -738,25 +768,30 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
     vec![
         tool_def(
             "phone_devices",
-            "List connected local iPhones, Android devices, or Lusor Cloud phones.",
+            "List connected local Apple devices (iPhones, iPads, Simulators, vphone-cli 3.x virtual iOS/iPadOS/tvOS/watchOS/visionOS guests), Android devices (phones, tablets, Android TV, Fire TV, Wear OS), or Lusor Cloud phones with formFactor and deviceOs metadata.",
             json!({
                 "type": "object",
                 "properties": {
                     "platform": { "type": "string", "enum": ["ios", "android"] },
+                    "format": { "type": "string", "enum": ["compact", "markdown", "json"] },
                     "cloud": { "type": "boolean" },
-                    "wdaUrl": { "type": "string" }
+                    "wdaUrl": { "type": "string" },
+                    "vphoneSock": { "type": "string" },
+                    "vphoneUrl": { "type": "string" }
                 }
             }),
         ),
         tool_def(
             "phone_doctor",
-            "Check local iOS/Android drivers or Lusor Cloud authentication.",
+            "Check local iOS/vphone/Android drivers or Lusor Cloud authentication.",
             json!({
                 "type": "object",
                 "properties": {
                     "target": { "type": "string", "enum": ["all", "ios", "android", "cloud"] },
                     "cloud": { "type": "boolean" },
-                    "wdaUrl": { "type": "string" }
+                    "wdaUrl": { "type": "string" },
+                    "vphoneSock": { "type": "string" },
+                    "vphoneUrl": { "type": "string" }
                 }
             }),
         ),
@@ -873,12 +908,15 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         ),
         tool_def(
             "phone_press",
-            "Press a hardware or keyboard key (home, back, enter, backspace, tab, escape, recent, search, volume-up, volume-down, power).",
+            "Press a hardware, keyboard, TV D-pad/media remote, or Wear OS/Watch key (core: home, back, enter, backspace, tab, escape, up, down, left, right, recent, search, volume-up, volume-down, power; TV/remote: dpad_up, dpad_down, dpad_left, dpad_right, dpad_center/select/ok, menu, play_pause, media_play, media_pause, media_next, media_prev, rewind, fast_forward, channel_up, channel_down, mute, captions, guide, info; watch: stem_primary/crown/watch_button, stem_1, stem_2, stem_3, sleep, wakeup).",
             json!({
                 "type": "object",
                 "required": ["key"],
                 "properties": {
-                    "key": { "type": "string" },
+                    "key": {
+                        "type": "string",
+                        "description": "Key name or alias (for example home, back, enter, dpad_up, dpad_center, select, menu, play_pause, media_next, channel_up, mute, captions, guide, info, stem_primary, crown, stem_1, sleep, wakeup)."
+                    },
                     "device": { "type": "string" },
                     "platform": { "type": "string", "enum": ["ios", "android"] },
                     "cloud": { "type": "boolean" },

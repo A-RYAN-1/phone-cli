@@ -1,9 +1,9 @@
 ---
 title: "Android"
-description: "Control real Android phones and emulators over USB adb, Wireless Debugging on Wi-Fi, or Android Emulators with phone doctor android."
+description: "Control Android phones, tablets, Android TV, Fire TV, Wear OS, and emulators over USB adb, Wireless Debugging on Wi-Fi, or Android Emulators with phone doctor android."
 ---
 
-`phone-cli` `v0.4.0` controls Android phones and emulators over `adb` on macOS, Linux, and Windows with no Mac, no account, and no model API key. It works across USB cables, Wireless Debugging over Wi-Fi (`adb connect`), and Android Emulators. Prebuilt npm `v0.4.0` binaries ship for macOS (`arm64`, `x64`) and Linux (`x64`); build from source with Rust on Windows and Linux (`arm64`).
+`phone-cli` controls Android phones, tablets, Android TV, Fire TV (Fire OS), Wear OS, and emulators over `adb` on macOS, Linux, and Windows with no Mac, no account, and no model API key. It works across USB cables, Wireless Debugging over Wi-Fi (`adb connect`), and Android Emulators. Prebuilt npm binaries ship for macOS (`arm64`, `x64`) and Linux (`x64`); build from source with Rust on Windows and Linux (`arm64`).
 
 ## Install Android Platform Tools
 
@@ -64,6 +64,30 @@ adb connect "$PHONE_IP:$CONNECT_PORT"
 ### Android Emulators
 
 Start an Android Emulator instance from Android Studio or the `emulator` CLI. Once the emulator boots and appears in `adb devices`, `phone-cli` detects it automatically alongside physical devices.
+
+### Android TV, Fire TV, and Wear OS
+
+`phone devices` and `phone doctor android` classify connected Android targets automatically during discovery using one bounded shell probe (with zero extra calls on the hot tap or key action path):
+
+| Device type | `formFactor` | `deviceOs` | Detection signals |
+| --- | --- | --- | --- |
+| Android phone | `phone` | `android` | Default Android handset or emulator |
+| Android tablet | `tablet` | `android` | `ro.build.characteristics` contains `tablet` |
+| Android TV / Google TV | `tv` | `android-tv` | `android.software.leanback` or `android.hardware.type.television` |
+| Amazon Fire TV (Fire OS) | `tv` | `fire-tv` | `amazon.hardware.fire_tv` or Amazon TV model |
+| Wear OS | `watch` | `wear-os` | `android.hardware.type.watch` or `watch` characteristic |
+
+Connect Android TV, Fire TV, or Wear OS over Wi-Fi (`adb connect <host:port>`), Wireless Debugging, USB, or an Android Emulator. On focus-driven TV screens, `phone snapshot` and `phone read` render `[focused]` on the currently focused element so agents can navigate with D-pad and media remote keys:
+
+```bash
+phone devices --format markdown
+phone snapshot -i
+phone press dpad_right
+phone press dpad_center
+phone press play_pause
+phone press menu
+phone press stem_primary
+```
 
 ## Verify with phone doctor android
 

@@ -1,14 +1,14 @@
 # 1-prompt setup for phone-cli
 
-Paste the prompt below into Claude Code, Codex, Cursor, OpenClaw, Hermes, or Pi to install `phone-cli`, register its skill, and connect a real iPhone or Android phone.
+Paste the prompt below into Claude Code, Codex, Cursor, Gemini CLI, OpenClaw, Hermes, or Pi to install `phone-cli`, register its skill, and connect a real or virtual Apple or Android device.
 
 ## Universal setup prompt
 
 ```text
-Install phone-cli (`npm install -g phone-cli`, or run each command below with `npx -y phone-cli`), register the skill for this client (`phone skill install --agent <claude|codex|cursor|openclaw|hermes|pi> --scope user`, or `phone skill install --target <client-skills-dir>` for another client skill path), run `phone doctor`, and walk me through connecting my iPhone or Android phone using https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/onboarding.md and https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/install.md.
+Install phone-cli (`npm install -g phone-cli`, or run each command below with `npx -y phone-cli`), register the skill (`phone skill install`, or `phone skill install --agent <claude|codex|cursor|gemini|openclaw|hermes|pi> --scope user`, or `phone skill install --dir <client-skills-dir>`), run `phone doctor`, and walk me through connecting my iPhone, Android, TV, watch, or local vphone-cli 3.x device using https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/onboarding.md and https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/install.md.
 ```
 
-Local control requires zero LLM API keys and zero Lusor account. To run device commands on hosted Lusor Cloud iPhones or Cloud Androids, export `LUSOR_API_KEY` from `https://app.lusor.ai` and pass `--cloud`. In `--cloud` mode, `phone --cloud cdp` supports only `ws` with `--device <id>` (returning the Cloud CDP WebSocket URL), not `tabs`, `eval`, or `url`.
+Running `phone skill install` with no `--agent` flag auto-detects installed local agent directories (`.claude`, `.codex`, `.cursor`, `.gemini`, `.openclaw`, `.hermes`, `.pi/agent` or `.pi`, and `.agents`) and installs the full 4-file skill bundle into all of them in one command. Local control requires zero LLM API keys and zero Lusor account. To run device commands on hosted Lusor Cloud iPhones or Cloud Androids, export `LUSOR_API_KEY` from `https://app.lusor.ai` and pass `--cloud`. In `--cloud` mode, `phone --cloud browser ws` (alias `phone --cloud cdp ws`) supports only `ws` with `--device <id>` (returning the Cloud CDP WebSocket URL), not `tabs`, `eval`, `url`, or `call`.
 
 ## Quick setup by agent
 
@@ -92,6 +92,30 @@ Add the local stdio MCP server to `~/.cursor/mcp.json` (all projects) or `.curso
 ```
 
 For Lusor Cloud Phones, change `"args"` to `["mcp", "--cloud"]` and ensure `LUSOR_API_KEY` is exported in the environment that launches Cursor.
+
+### Gemini CLI
+
+Register the skill:
+
+```bash
+npm install -g phone-cli
+phone skill install --agent gemini --scope user
+```
+
+Add the local stdio MCP server to `~/.gemini/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "phone": {
+      "command": "phone",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+For Lusor Cloud Phones, change `"args"` to `["mcp", "--cloud"]` and export `LUSOR_API_KEY`.
 
 ### OpenClaw
 

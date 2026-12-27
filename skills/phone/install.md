@@ -24,25 +24,25 @@ Both `phone` and `phone-cli` invoke the same binary. You can also download the p
 Current distribution caveats:
 
 - **Homebrew tap:** `lusor-ai/tap/phone-cli` is private for now, so `brew install lusor-ai/tap/phone-cli` is not publicly available yet. Use `npx -y phone-cli`, `npm install -g phone-cli`, `install.sh`, or the GitHub Releases archives above.
-- **Linux `arm64` and Windows:** Prebuilt `v0.5.0` GitHub Release archives ship for macOS (`arm64`, `x64`) and Linux (`x64`). Build from source with Rust on Linux (`arm64`) and Windows until those release archives ship.
+- **Linux `arm64` and Windows:** Prebuilt `v0.6.0` GitHub Release archives ship for macOS (`arm64`, `x64`) and Linux (`x64`). Build from source with Rust on Linux (`arm64`) and Windows until those release archives ship.
 
-Native zero-Xcode iOS 27+ control is built directly into the single `phone` binary with no separate driver install required (`PHONE_IOS_DRIVER_BIN` remains available as an optional override). On macOS, `phone wda setup` and `phone wda start` (or `--simulator`) automatically configure and launch WebDriverAgent for pre-iOS 27 iPhones and booted iOS Simulators using built-in `usbmuxd` port forwarding; `--wda-url <url>` also works for any external WebDriverAgent runner over an isolated tunnel, `iproxy`, or iOS Simulator.
+Native zero-Xcode iOS 27+ control is built directly into the single `phone` binary with no separate driver install required (`PHONE_IOS_DRIVER_BIN` remains available as an optional override). On Apple Silicon Macs, `phone devices` also auto-discovers running `vphone-cli` 3.x VMs from `~/.vphone/machines/*/vphone.sock` (or connects via `--vphone-sock <path>` or loopback `--vphone-url http://127.0.0.1:<port>`) with Full SIP enabled and zero Xcode. On macOS, `phone wda setup` and `phone wda start` (or `--simulator`) automatically configure and launch WebDriverAgent for pre-iOS 27 iPhones and booted Simulators using built-in `usbmuxd` port forwarding; `--wda-url <url>` also works for any external WebDriverAgent runner over an isolated tunnel, `iproxy`, or Simulator. Over `adb`, `phone devices` and `phone doctor` also detect Android TV, Fire TV, and Wear OS form factors automatically.
 
-Register the bundled agent skill for your client after installing:
+Register the bundled agent skill across all detected local agents after installing:
 
 ```bash
-phone skill install --agent <claude|codex|cursor|openclaw|hermes|pi> --scope user
+phone skill install
 ```
 
-When `--agent` is omitted, `phone skill install` writes to `.agents/skills/phone/SKILL.md` by default. Target a specific agent, scope, or custom client skill directory with `--agent <claude|codex|cursor|openclaw|hermes|pi>`, `--scope <user|project>`, and `--target <dir>`.
+When `--agent` and `--target`/`--dir` are omitted, `phone skill install` scans for installed local agent directories (`.claude`, `.codex`, `.cursor`, `.gemini`, `.openclaw`, `.hermes`, `.pi/agent` or `.pi`, and `.agents`) in the chosen scope (`--scope user` by default, or `--scope project`) and installs all 4 bundled skill files into every detected agent. If none exist yet, it falls back to `.agents/skills/phone/SKILL.md`. To target one client or a custom directory, pass `--agent <claude|codex|cursor|gemini|openclaw|hermes|pi>`, `--scope <user|project>`, or `--dir <dir>` (alias for `--target <dir>`).
 
 ## Platform prerequisites
 
 ### macOS (Apple Silicon and Intel)
 
 - **Runtime:** Node.js 22 or newer (for npm/npx).
-- **iPhone (iOS 27+):** Zero Xcode required. Native iOS 27+ control is built directly into the single `phone` binary (with optional `PHONE_IOS_DRIVER_BIN` override) and works over USB, Wi-Fi, or Tailscale using the native iOS 27 accessibility tree and HID input. `phone devices wifi` (and automatic best-effort enablement on paired USB iPhones) enables iOS Wi-Fi lockdown connections directly from the CLI without opening Finder. For pre-iOS 27 iPhones or booted iOS Simulators on macOS, run `phone wda start` (or `phone wda start --simulator`), or pass `--wda-url <url>` over an isolated tunnel or `iproxy`.
-- **Android:** Install `adb` via Homebrew:
+- **iPhone (iOS 27+):** Zero Xcode required. Native iOS 27+ control is built directly into the single `phone` binary (with optional `PHONE_IOS_DRIVER_BIN` override) and works over USB, Wi-Fi, or Tailscale using the native iOS 27 accessibility tree and HID input. `phone devices wifi` (and automatic best-effort enablement on paired USB iPhones) enables iOS Wi-Fi lockdown connections directly from the CLI without opening Finder. On Apple Silicon Macs, local `vphone-cli` 3.x VMs (`~/.vphone/machines/*/vphone.sock`, `--vphone-sock`, or loopback `--vphone-url`) run virtual iPhone, iPad, Apple TV, Apple Watch, and Vision Pro guests with Full SIP on and zero Xcode. For pre-iOS 27 iPhones or booted Xcode Simulators on macOS, run `phone wda start` (or `phone wda start --simulator`), or pass `--wda-url <url>` over an isolated tunnel or `iproxy`.
+- **Android (phones, tablets, Android TV, Fire TV, Wear OS):** Install `adb` via Homebrew:
 
 ```bash
 brew install --cask android-platform-tools
@@ -73,7 +73,7 @@ Log out and back in if you just added your user to `plugdev`, then reconnect the
 
 ### Windows
 
-Prebuilt Windows binaries are not yet included in the `v0.5.0` GitHub Release archives; the prerequisites below apply when building from source or once Windows release archives ship.
+Prebuilt Windows binaries are not yet included in the `v0.6.0` GitHub Release archives; the prerequisites below apply when building from source or once Windows release archives ship.
 
 - **Runtime:** Node.js 22 or newer (for npm/npx once Windows release archives ship).
 - **iPhone (iOS 27+):** Native iOS 27+ control is built directly into the single `phone` binary (with optional `PHONE_IOS_DRIVER_BIN` override). Install **Apple Devices** from the Microsoft Store (or Apple Mobile Device Support via iTunes for Windows) so Windows runs the Apple Mobile Device Service for USB discovery. Wi-Fi and Tailscale connections work over standard network access once paired.

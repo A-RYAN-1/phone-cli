@@ -254,14 +254,23 @@ pub fn map_ios_press_action(key: &str) -> Result<IosPressAction, String> {
             Ok(IosPressAction::Button(Button::VolumeDown))
         }
         "power" | "lock" => Ok(IosPressAction::Button(Button::Lock)),
-        "enter" | "return" | "search" => Ok(IosPressAction::Key("enter")),
+        "enter" | "return" | "search" | "dpad_center" | "dpad-center" | "dpadcenter"
+        | "select" | "ok" => Ok(IosPressAction::Key("enter")),
         "backspace" | "delete" | "del" => Ok(IosPressAction::Key("backspace")),
         "tab" => Ok(IosPressAction::Key("tab")),
         "escape" | "esc" => Ok(IosPressAction::Key("escape")),
-        "up" | "arrow-up" | "arrow_up" | "arrowup" => Ok(IosPressAction::Key("up")),
-        "down" | "arrow-down" | "arrow_down" | "arrowdown" => Ok(IosPressAction::Key("down")),
-        "left" | "arrow-left" | "arrow_left" | "arrowleft" => Ok(IosPressAction::Key("left")),
-        "right" | "arrow-right" | "arrow_right" | "arrowright" => Ok(IosPressAction::Key("right")),
+        "up" | "arrow-up" | "arrow_up" | "arrowup" | "dpad_up" | "dpad-up" => {
+            Ok(IosPressAction::Key("up"))
+        }
+        "down" | "arrow-down" | "arrow_down" | "arrowdown" | "dpad_down" | "dpad-down" => {
+            Ok(IosPressAction::Key("down"))
+        }
+        "left" | "arrow-left" | "arrow_left" | "arrowleft" | "dpad_left" | "dpad-left" => {
+            Ok(IosPressAction::Key("left"))
+        }
+        "right" | "arrow-right" | "arrow_right" | "arrowright" | "dpad_right" | "dpad-right" => {
+            Ok(IosPressAction::Key("right"))
+        }
         "back" => Err(
             "iOS has no hardware back button; tap an in-app Back button by ref or swipe right from the left edge"
                 .to_string(),

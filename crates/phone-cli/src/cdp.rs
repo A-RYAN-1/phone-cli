@@ -59,6 +59,12 @@ pub fn run_local_cdp(
             "WebDriverAgent does not expose WebInspector CDP; remove --wda-url to use the built-in iOS 27+ WebInspector driver",
         ));
     }
+    if global.vphone_sock.is_some() || global.vphone_url.is_some() {
+        return Err(CliError::runtime(
+            "ios_cdp_unavailable",
+            "local vphone sockets do not expose WebInspector CDP directly; use a physical iOS 27+ iPhone or Android device for `phone browser`",
+        ));
+    }
     let mut resolved_global = global.clone();
     if let Some(raw_device) = global.device.as_deref() {
         resolved_global.device = Some(resolve_local_device_id(raw_device, global.platform)?);

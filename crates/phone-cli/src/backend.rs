@@ -9,8 +9,9 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lusor_drivers::adb::{
-    android_keycode_for_name, android_keycode_for_press_key, validate_open_url, validate_text,
-    AdbClient, AdbConnection, AdbDevice, AdbError,
+    android_keycode_for_name, android_keycode_for_press_key, classify_apple_device,
+    validate_open_url, validate_text, AdbClient, AdbConnection, AdbDevice, AdbError, DeviceOs,
+    FormFactor,
 };
 use lusor_drivers::interact::{
     FillDispatch, Frame, InteractBackend, InteractElement, InteractEngine, InteractError, Point,
@@ -36,7 +37,10 @@ use crate::ios_native::{
     probe_wda_ready, resolve_ios_app_target, resolve_wda_url, IosDeviceInfo, IosNativeBackend,
     NativeIosDriver, WdaIosAdapter,
 };
-use crate::live::{execute_live_action_on_engine, LiveAction, LiveActionOutcome, LiveDevice};
+use crate::live::{
+    execute_live_action_on_engine, format_open_action_label, record_live_action_event_best_effort,
+    LiveAction, LiveActionEvent, LiveActionOutcome, LiveDevice,
+};
 use crate::output::{
     encode_base64, format_snapshot_compact, format_snapshot_markdown, snapshot_to_json, CliError,
     CommandOutput,
@@ -45,6 +49,10 @@ use crate::record::RecordDevice;
 use crate::session::{
     default_session_key, default_sessions_dir, load_session_optional, save_session,
     PersistedSession, SessionLockGuard,
+};
+use crate::vphone::{
+    disambiguate_discovered_vphone_ids, discover_vphone_devices, probe_vphone_endpoint,
+    resolve_explicit_vphone_endpoint, VphoneBackend, VphoneDeviceInfo,
 };
 use crate::wda::{
     list_active_managed_wda, list_booted_simulators, verify_managed_wda_ready,
@@ -69,6 +77,12 @@ pub struct UnifiedDevice {
     pub id: String,
     /// Platform (`android` or `ios`).
     pub platform: &'static str,
+    /// Hardware or virtual form factor (`phone`, `tablet`, `tv`, `watch`, `vision`, `foldable`, `desktop`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub form_factor: Option<FormFactor>,
+    /// OS variant (`android`, `android-tv`, `fire-tv`, `wear-os`, `ios`, `ipados`, `tvos`, `watchos`, `visionos`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_os: Option<DeviceOs>,
     /// Connection or readiness state (`ready`, `device`, `offline`, `unauthorized`, ...).
     pub state: String,
     /// Transport (`wifi`, `usb`, `emulator`, `tailscale`, `tunnel`, `simulator`, `wda`, ...).
@@ -110,6 +124,8 @@ impl UnifiedDevice {
         Self {
             id: dev.serial,
             platform: "android",
+            form_factor: dev.form_factor,
+            device_os: dev.device_os,
             state: dev.state.as_str().to_string(),
             transport: Some(transport.to_string()),
             name: display.clone(),
@@ -132,11 +148,15 @@ impl UnifiedDevice {
                     "unpaired" | "developer_mode_off" | "booted" | "offline"
                 )
         });
+        let classified =
+            classify_apple_device(dev.model.as_deref(), None, None, dev.name.as_deref());
         let name = dev.name.clone().or_else(|| dev.model.clone());
         let model = dev.model.or(dev.name);
         Self {
             id: dev.id,
             platform: "ios",
+            form_factor: classified.map(|(ff, _)| ff),
+            device_os: classified.map(|(_, os)| os),
             state: dev.state,
             transport: dev.transport,
             name,
@@ -146,6 +166,39 @@ impl UnifiedDevice {
             driver: dev.driver,
             ready,
             recovery_hint: dev.recovery_hint,
+        }
+    }
+
+    /// Converts a discovered [`VphoneDeviceInfo`] into a [`UnifiedDevice`].
+    #[must_use]
+    pub fn from_vphone(dev: VphoneDeviceInfo) -> Self {
+        let transport = dev.transport().to_string();
+        let name = dev.name.clone().or_else(|| dev.vm_name.clone());
+        let (form_factor, device_os) = classify_apple_device(
+            dev.model.as_deref(),
+            dev.device_type.as_deref(),
+            None,
+            name.as_deref(),
+        )
+        .unwrap_or((FormFactor::Phone, DeviceOs::Ios));
+        let model = dev
+            .model
+            .or_else(|| dev.device_type.clone())
+            .or_else(|| name.clone());
+        Self {
+            id: dev.id,
+            platform: "ios",
+            form_factor: Some(form_factor),
+            device_os: Some(device_os),
+            state: "ready".to_string(),
+            transport: Some(transport),
+            name,
+            alias: None,
+            model,
+            ios_version: dev.ios_version,
+            driver: "vphone".to_string(),
+            ready: true,
+            recovery_hint: None,
         }
     }
 
@@ -373,7 +426,7 @@ impl InteractBackend for LocalAdbBackend {
     }
 }
 
-/// Maps CLI press key names (`volume-up`, `power`, `enter`, ...) to Android keycodes.
+/// Maps CLI press key names (`volume-up`, `power`, `enter`, `dpad_center`, `play_pause`, `stem_primary`, ...) to Android keycodes.
 fn android_keycode_for_cli_key(name: &str) -> Result<u32, String> {
     match name.to_ascii_lowercase().as_str() {
         "home" => Ok(3),
@@ -387,16 +440,45 @@ fn android_keycode_for_cli_key(name: &str) -> Result<u32, String> {
         "tab" => Ok(android_keycode_for_press_key(PressKey::Tab)),
         "escape" => Ok(android_keycode_for_press_key(PressKey::Escape)),
         "search" => Ok(android_keycode_for_press_key(PressKey::Search)),
-        "up" | "arrow-up" | "arrow_up" => Ok(android_keycode_for_press_key(PressKey::ArrowUp)),
-        "down" | "arrow-down" | "arrow_down" => {
+        "up" | "arrow-up" | "arrow_up" | "dpad_up" | "dpad-up" => {
+            Ok(android_keycode_for_press_key(PressKey::ArrowUp))
+        }
+        "down" | "arrow-down" | "arrow_down" | "dpad_down" | "dpad-down" => {
             Ok(android_keycode_for_press_key(PressKey::ArrowDown))
         }
-        "left" | "arrow-left" | "arrow_left" => {
+        "left" | "arrow-left" | "arrow_left" | "dpad_left" | "dpad-left" => {
             Ok(android_keycode_for_press_key(PressKey::ArrowLeft))
         }
-        "right" | "arrow-right" | "arrow_right" => {
+        "right" | "arrow-right" | "arrow_right" | "dpad_right" | "dpad-right" => {
             Ok(android_keycode_for_press_key(PressKey::ArrowRight))
         }
+        "dpad_center" | "dpad-center" | "select" | "ok" => {
+            Ok(android_keycode_for_press_key(PressKey::DpadCenter))
+        }
+        "menu" => Ok(android_keycode_for_press_key(PressKey::Menu)),
+        "play_pause" | "play-pause" => Ok(android_keycode_for_press_key(PressKey::MediaPlayPause)),
+        "media_play" | "media-play" => Ok(android_keycode_for_press_key(PressKey::MediaPlay)),
+        "media_pause" | "media-pause" => Ok(android_keycode_for_press_key(PressKey::MediaPause)),
+        "media_next" | "media-next" => Ok(android_keycode_for_press_key(PressKey::MediaNext)),
+        "media_prev" | "media-prev" => Ok(android_keycode_for_press_key(PressKey::MediaPrevious)),
+        "rewind" => Ok(android_keycode_for_press_key(PressKey::MediaRewind)),
+        "fast_forward" | "fast-forward" => {
+            Ok(android_keycode_for_press_key(PressKey::MediaFastForward))
+        }
+        "channel_up" | "channel-up" => Ok(android_keycode_for_press_key(PressKey::ChannelUp)),
+        "channel_down" | "channel-down" => Ok(android_keycode_for_press_key(PressKey::ChannelDown)),
+        "mute" => Ok(android_keycode_for_press_key(PressKey::VolumeMute)),
+        "captions" => Ok(android_keycode_for_press_key(PressKey::Captions)),
+        "guide" => Ok(android_keycode_for_press_key(PressKey::Guide)),
+        "info" => Ok(android_keycode_for_press_key(PressKey::Info)),
+        "stem_primary" | "stem-primary" | "crown" | "watch_button" | "watch-button" => {
+            Ok(android_keycode_for_press_key(PressKey::StemPrimary))
+        }
+        "stem_1" | "stem-1" => Ok(android_keycode_for_press_key(PressKey::Stem1)),
+        "stem_2" | "stem-2" => Ok(android_keycode_for_press_key(PressKey::Stem2)),
+        "stem_3" | "stem-3" => Ok(android_keycode_for_press_key(PressKey::Stem3)),
+        "sleep" => Ok(android_keycode_for_press_key(PressKey::Sleep)),
+        "wakeup" => Ok(android_keycode_for_press_key(PressKey::Wakeup)),
         _ => {
             if let Ok(pk) = name.parse::<PressKey>() {
                 Ok(android_keycode_for_press_key(pk))
@@ -498,20 +580,26 @@ enum ResolvedLocalTarget {
         device_id: String,
         adapter: WdaIosAdapter,
     },
+    IosVphone {
+        device_id: String,
+        backend: VphoneBackend,
+    },
 }
 
 impl ResolvedLocalTarget {
     const fn platform(&self) -> Platform {
         match self {
             Self::Android { .. } => Platform::Android,
-            Self::IosNative { .. } | Self::IosWda { .. } => Platform::Ios,
+            Self::IosNative { .. } | Self::IosWda { .. } | Self::IosVphone { .. } => Platform::Ios,
         }
     }
 
     fn device_id(&self) -> &str {
         match self {
             Self::Android { serial } => serial,
-            Self::IosNative { device_id, .. } | Self::IosWda { device_id, .. } => device_id,
+            Self::IosNative { device_id, .. }
+            | Self::IosWda { device_id, .. }
+            | Self::IosVphone { device_id, .. } => device_id,
         }
     }
 }
@@ -620,20 +708,54 @@ fn discover_ready_wda_endpoints(probe_default_url: bool) -> Vec<ReadyWdaEndpoint
     ready
 }
 
-/// Merges booted iOS Simulators into a `phone devices` list without duplicating live WDA entries.
+fn strip_sim_runtime_prefix(runtime: &str) -> String {
+    let trimmed = runtime.trim();
+    for prefix in ["iOS ", "iPadOS ", "tvOS ", "watchOS ", "visionOS ", "xrOS "] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return rest.trim().to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn normalize_sim_device_type(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let tail = trimmed
+        .strip_prefix("com.apple.CoreSimulator.SimDeviceType.")
+        .unwrap_or(trimmed);
+    let normalized = tail.replace('-', " ");
+    let cleaned = normalized.trim();
+    (!cleaned.is_empty()).then(|| cleaned.to_string())
+}
+
+/// Merges booted Apple Simulators into a `phone devices` list without duplicating live WDA entries.
 pub fn merge_simulator_devices(devices: &mut Vec<UnifiedDevice>, simulators: &[SimulatorDevice]) {
     for sim in simulators {
-        let sim_ios_version = sim
-            .runtime
-            .strip_prefix("iOS ")
-            .unwrap_or(&sim.runtime)
-            .trim()
-            .to_string();
+        let sim_ios_version = strip_sim_runtime_prefix(&sim.runtime);
+        let normalized_device_type = sim
+            .device_type_identifier
+            .as_deref()
+            .and_then(normalize_sim_device_type);
+        let classified = classify_apple_device(
+            None,
+            normalized_device_type.as_deref(),
+            Some(&sim.runtime),
+            Some(&sim.name),
+        );
         if let Some(existing) = devices
             .iter_mut()
             .find(|d| d.platform == "ios" && same_udid(&d.id, &sim.udid))
         {
             existing.transport = Some("simulator".to_string());
+            if existing.form_factor.is_none() {
+                existing.form_factor = classified.map(|(ff, _)| ff);
+            }
+            if existing.device_os.is_none() {
+                existing.device_os = classified.map(|(_, os)| os);
+            }
             if existing.name.is_none() {
                 existing.name = Some(sim.name.clone());
             }
@@ -648,6 +770,8 @@ pub fn merge_simulator_devices(devices: &mut Vec<UnifiedDevice>, simulators: &[S
         devices.push(UnifiedDevice {
             id: sim.udid.clone(),
             platform: "ios",
+            form_factor: classified.map(|(ff, _)| ff),
+            device_os: classified.map(|(_, os)| os),
             state: "booted".to_string(),
             transport: Some("simulator".to_string()),
             name: Some(sim.name.clone()),
@@ -664,87 +788,168 @@ pub fn merge_simulator_devices(devices: &mut Vec<UnifiedDevice>, simulators: &[S
     }
 }
 
+pub(crate) fn merge_vphone_devices(
+    devices: &mut Vec<UnifiedDevice>,
+    mut vphones: Vec<VphoneDeviceInfo>,
+) {
+    disambiguate_discovered_vphone_ids(&mut vphones);
+    for vp in vphones {
+        let vp_udid = vp.udid.clone();
+        if let Some(udid) = vp_udid.as_deref() {
+            if let Some(existing) = devices
+                .iter_mut()
+                .find(|d| d.platform == "ios" && same_udid(&d.id, udid))
+            {
+                if existing.driver == "vphone" {
+                    continue;
+                }
+                if !existing.ready {
+                    *existing = UnifiedDevice::from_vphone(vp);
+                    continue;
+                }
+            }
+        }
+        if !devices.iter().any(|d| d.id == vp.id) {
+            devices.push(UnifiedDevice::from_vphone(vp));
+        }
+    }
+}
+
+/// Resolves a user-supplied device selector against discovered local `vphone` instances.
+///
+/// Exact canonical IDs win immediately; otherwise matching a bare `vm_name`, `vphone:<name>`,
+/// or UDID across two or more instances returns exit-2 `ambiguous_device` instead of
+/// silently picking the first VM.
+pub(crate) fn resolve_vphone_query<'a>(
+    vphones: &'a [VphoneDeviceInfo],
+    query: &str,
+) -> Result<Option<&'a VphoneDeviceInfo>, CliError> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+
+    let exact: Vec<&VphoneDeviceInfo> = vphones
+        .iter()
+        .filter(|v| v.id == trimmed || v.id.eq_ignore_ascii_case(trimmed))
+        .collect();
+    if exact.len() == 1 {
+        return Ok(Some(exact[0]));
+    }
+    if exact.len() > 1 {
+        let labels: Vec<String> = exact
+            .iter()
+            .map(|v| format!("{} ({})", v.id, v.endpoint.display_target()))
+            .collect();
+        return Err(CliError::bad_request(
+            "ambiguous_device",
+            format!(
+                "device \"{trimmed}\" matches {} local vphone instances ({}); pass the full device ID from `phone devices`",
+                exact.len(),
+                labels.join(", ")
+            ),
+        ));
+    }
+
+    let matches: Vec<&VphoneDeviceInfo> = vphones
+        .iter()
+        .filter(|v| v.matches_query(trimmed))
+        .collect();
+    match matches.len() {
+        0 => Ok(None),
+        1 => Ok(Some(matches[0])),
+        n => {
+            let labels: Vec<String> = matches
+                .iter()
+                .map(|v| format!("{} ({})", v.id, v.endpoint.display_target()))
+                .collect();
+            Err(CliError::bad_request(
+                "ambiguous_device",
+                format!(
+                    "device \"{trimmed}\" matches {n} local vphone instances ({}); pass the full disambiguated device ID from `phone devices`",
+                    labels.join(", ")
+                ),
+            ))
+        }
+    }
+}
+
+/// Verifies that an explicit `--device` / MCP `device` selector matches the identity reported
+/// by a probed explicit `--vphone-sock` or `--vphone-url` endpoint.
+pub(crate) fn verify_explicit_vphone_device_match(
+    probed: &VphoneDeviceInfo,
+    requested: &str,
+    registry: &DeviceRegistry,
+) -> Result<(), CliError> {
+    let trimmed = requested.trim();
+    if probed.matches_direct_identity(trimmed) {
+        return Ok(());
+    }
+    if let Some(entry) = registry.resolve_alias(trimmed) {
+        if probed.matches_direct_identity(&entry.id) {
+            return Ok(());
+        }
+        return Err(CliError::bad_request(
+            "device_mismatch",
+            format!(
+                "requested device \"{trimmed}\" (alias for \"{}\") does not match vphone endpoint {} (probed id {})",
+                entry.id,
+                probed.endpoint.display_target(),
+                probed.id,
+            ),
+        ));
+    }
+    if probed.matches_display_name(trimmed) {
+        return Ok(());
+    }
+    Err(CliError::bad_request(
+        "device_mismatch",
+        format!(
+            "requested device \"{trimmed}\" does not match vphone endpoint {} (probed id {})",
+            probed.endpoint.display_target(),
+            probed.id,
+        ),
+    ))
+}
+
 fn discover_local_devices(
     platform_filter: Option<Platform>,
     explicit_wda: Option<&str>,
+    explicit_vphone_sock: Option<&str>,
+    explicit_vphone_url: Option<&str>,
     detailed_ios: bool,
 ) -> Result<Vec<UnifiedDevice>, CliError> {
+    let explicit_vphone =
+        resolve_explicit_vphone_endpoint(explicit_vphone_sock, explicit_vphone_url)
+            .map_err(|e| CliError::bad_request("bad_request", e))?;
+    if explicit_vphone.is_some() && platform_filter == Some(Platform::Android) {
+        return Err(CliError::bad_request(
+            "bad_request",
+            "--vphone-sock / --vphone-url target iOS virtual devices and cannot be combined with --platform android",
+        ));
+    }
+
     let mut devices: Vec<UnifiedDevice> = Vec::new();
 
-    if platform_filter != Some(Platform::Ios) && explicit_wda.is_none() {
-        if let Ok(adb_list) = AdbClient::global().list_devices() {
+    if platform_filter != Some(Platform::Ios) && explicit_wda.is_none() && explicit_vphone.is_none()
+    {
+        let adb_res = if detailed_ios {
+            AdbClient::global().list_devices_detailed()
+        } else {
+            AdbClient::global().list_devices()
+        };
+        if let Ok(adb_list) = adb_res {
             devices.extend(adb_list.into_iter().map(UnifiedDevice::from_adb));
         }
     }
 
     if platform_filter != Some(Platform::Android) {
-        if let Some(raw_wda) = explicit_wda {
-            let normalized = resolve_wda_url(Some(raw_wda))
-                .map_err(|e| CliError::bad_request("bad_request", e))?;
-            if let Ok(adapter) = WdaIosAdapter::new(&normalized) {
-                if let Ok(list) = adapter.list_devices() {
-                    devices.extend(list.into_iter().map(UnifiedDevice::from_ios));
-                }
-            }
-        } else {
-            if let Ok(driver) = NativeIosDriver::discover() {
-                let list_res = if detailed_ios {
-                    driver.list_devices()
-                } else {
-                    driver.list_devices_fast()
-                };
-                if let Ok(list) = list_res {
-                    devices.extend(list.into_iter().map(UnifiedDevice::from_ios));
-                }
-            }
-            for endpoint in discover_ready_wda_endpoints(true) {
-                if let Some(existing) = devices
-                    .iter_mut()
-                    .find(|d| d.platform == "ios" && same_udid(&d.id, &endpoint.id))
-                {
-                    if endpoint.managed
-                        || ios_version_is_pre_27(endpoint.status.ios_version.as_deref())
-                    {
-                        existing.driver = "wda".to_string();
-                        existing.state = "ready".to_string();
-                        existing.ready = true;
-                        existing.recovery_hint = None;
-                        if endpoint.managed_mode.as_deref() == Some("simulator") {
-                            existing.transport = Some("simulator".to_string());
-                        }
-                        if existing.name.is_none() {
-                            existing.name.clone_from(&endpoint.status.model);
-                        }
-                        if existing.model.is_none() {
-                            existing.model = endpoint.status.model;
-                        }
-                        if existing.ios_version.is_none() {
-                            existing.ios_version = endpoint.status.ios_version;
-                        }
-                    }
-                } else {
-                    let transport = if endpoint.managed_mode.as_deref() == Some("simulator") {
-                        "simulator".to_string()
-                    } else {
-                        "wda".to_string()
-                    };
-                    devices.push(UnifiedDevice {
-                        id: endpoint.id,
-                        platform: "ios",
-                        state: "ready".to_string(),
-                        transport: Some(transport),
-                        name: endpoint.status.model.clone(),
-                        alias: None,
-                        model: endpoint.status.model,
-                        ios_version: endpoint.status.ios_version,
-                        driver: "wda".to_string(),
-                        ready: true,
-                        recovery_hint: None,
-                    });
-                }
-            }
-            merge_simulator_devices(&mut devices, &list_booted_simulators());
-        }
+        discover_local_ios_devices(
+            &mut devices,
+            explicit_wda,
+            explicit_vphone.as_ref(),
+            detailed_ios,
+        )?;
     }
 
     let registry = load_default_device_registry_best_effort();
@@ -752,14 +957,109 @@ fn discover_local_devices(
     Ok(devices)
 }
 
-/// Lists all local Android (`adb`) and iOS (`native` / `wda` / booted simulators) devices.
+fn discover_local_ios_devices(
+    devices: &mut Vec<UnifiedDevice>,
+    explicit_wda: Option<&str>,
+    explicit_vphone: Option<&crate::vphone::VphoneEndpoint>,
+    detailed_ios: bool,
+) -> Result<(), CliError> {
+    if let Some(endpoint) = explicit_vphone {
+        if let Ok(info) = probe_vphone_endpoint(endpoint, None) {
+            devices.push(UnifiedDevice::from_vphone(info));
+        }
+        return Ok(());
+    }
+    if let Some(raw_wda) = explicit_wda {
+        let normalized =
+            resolve_wda_url(Some(raw_wda)).map_err(|e| CliError::bad_request("bad_request", e))?;
+        if let Ok(adapter) = WdaIosAdapter::new(&normalized) {
+            if let Ok(list) = adapter.list_devices() {
+                devices.extend(list.into_iter().map(UnifiedDevice::from_ios));
+            }
+        }
+        return Ok(());
+    }
+
+    if let Ok(driver) = NativeIosDriver::discover() {
+        let list_res = if detailed_ios {
+            driver.list_devices()
+        } else {
+            driver.list_devices_fast()
+        };
+        if let Ok(list) = list_res {
+            devices.extend(list.into_iter().map(UnifiedDevice::from_ios));
+        }
+    }
+    for endpoint in discover_ready_wda_endpoints(true) {
+        if let Some(existing) = devices
+            .iter_mut()
+            .find(|d| d.platform == "ios" && same_udid(&d.id, &endpoint.id))
+        {
+            if endpoint.managed || ios_version_is_pre_27(endpoint.status.ios_version.as_deref()) {
+                existing.driver = "wda".to_string();
+                existing.state = "ready".to_string();
+                existing.ready = true;
+                existing.recovery_hint = None;
+                if endpoint.managed_mode.as_deref() == Some("simulator") {
+                    existing.transport = Some("simulator".to_string());
+                }
+                if existing.name.is_none() {
+                    existing.name.clone_from(&endpoint.status.model);
+                }
+                if existing.model.is_none() {
+                    existing.model = endpoint.status.model;
+                }
+                if existing.ios_version.is_none() {
+                    existing.ios_version = endpoint.status.ios_version;
+                }
+            }
+        } else {
+            let transport = if endpoint.managed_mode.as_deref() == Some("simulator") {
+                "simulator".to_string()
+            } else {
+                "wda".to_string()
+            };
+            let classified =
+                classify_apple_device(endpoint.status.model.as_deref(), None, None, None);
+            devices.push(UnifiedDevice {
+                id: endpoint.id,
+                platform: "ios",
+                form_factor: classified.map(|(ff, _)| ff),
+                device_os: classified.map(|(_, os)| os),
+                state: "ready".to_string(),
+                transport: Some(transport),
+                name: endpoint.status.model.clone(),
+                alias: None,
+                model: endpoint.status.model,
+                ios_version: endpoint.status.ios_version,
+                driver: "wda".to_string(),
+                ready: true,
+                recovery_hint: None,
+            });
+        }
+    }
+    merge_vphone_devices(devices, discover_vphone_devices());
+    merge_simulator_devices(devices, &list_booted_simulators());
+    Ok(())
+}
+
+/// Lists all local Android (`adb`) and iOS (`native` / `wda` / `vphone` / booted simulators) devices.
 ///
 /// # Errors
 ///
-/// Returns [`CliError`] if `--wda-url` is invalid.
+/// Returns [`CliError`] if `--wda-url`, `--vphone-sock`, or `--vphone-url` is invalid.
 pub fn run_local_devices(global: &GlobalOptions) -> Result<CommandOutput, CliError> {
-    let devices = discover_local_devices(global.platform, global.wda_url.as_deref(), true)?;
-    let text = format_devices_compact(&devices);
+    let devices = discover_local_devices(
+        global.platform,
+        global.wda_url.as_deref(),
+        global.vphone_sock.as_deref(),
+        global.vphone_url.as_deref(),
+        true,
+    )?;
+    let text = match global.output_format() {
+        OutputFormat::Markdown => format_devices_markdown(&devices),
+        OutputFormat::Compact | OutputFormat::Json => format_devices_compact(&devices),
+    };
     Ok(CommandOutput::ok(
         text,
         json!({
@@ -780,20 +1080,37 @@ pub fn run_devices_rename(
     target: &str,
     new_alias: Option<&str>,
 ) -> Result<CommandOutput, CliError> {
+    let vphone_live = if global.cloud || global.platform == Some(Platform::Android) {
+        Vec::new()
+    } else {
+        discover_vphone_devices()
+    };
     let visible = if global.cloud {
         let cfg = cloud::resolve_cloud_config()?;
         cloud::fetch_cloud_devices(&cfg)?
     } else {
-        discover_local_devices(global.platform, global.wda_url.as_deref(), true)?
+        discover_local_devices(
+            global.platform,
+            global.wda_url.as_deref(),
+            global.vphone_sock.as_deref(),
+            global.vphone_url.as_deref(),
+            true,
+        )?
     };
     let resolvable: Vec<ResolvableDevice> =
         visible.iter().map(UnifiedDevice::to_resolvable).collect();
 
     if let Some(raw_alias) = new_alias {
         let (canonical_id, alias) = update_default_device_registry(|registry| {
-            let canonical_id = match resolve_device_query(target, &resolvable, registry)? {
-                DeviceLookup::MatchedLive(id) | DeviceLookup::MatchedStoredAlias { id, .. } => id,
-                DeviceLookup::NotFound => target.trim().to_string(),
+            let canonical_id = if let Some(vp) = resolve_vphone_query(&vphone_live, target)? {
+                vp.id.clone()
+            } else {
+                match resolve_device_query(target, &resolvable, registry)? {
+                    DeviceLookup::MatchedLive(id) | DeviceLookup::MatchedStoredAlias { id, .. } => {
+                        id
+                    }
+                    DeviceLookup::NotFound => target.trim().to_string(),
+                }
             };
             let alias = registry.set_alias(&canonical_id, raw_alias)?;
             Ok(((canonical_id, alias), true))
@@ -810,9 +1127,13 @@ pub fn run_devices_rename(
     }
 
     let (canonical_id, cleared) = update_default_device_registry(|registry| {
-        let canonical_id = match resolve_device_query(target, &resolvable, registry)? {
-            DeviceLookup::MatchedLive(id) | DeviceLookup::MatchedStoredAlias { id, .. } => id,
-            DeviceLookup::NotFound => target.trim().to_string(),
+        let canonical_id = if let Some(vp) = resolve_vphone_query(&vphone_live, target)? {
+            vp.id.clone()
+        } else {
+            match resolve_device_query(target, &resolvable, registry)? {
+                DeviceLookup::MatchedLive(id) | DeviceLookup::MatchedStoredAlias { id, .. } => id,
+                DeviceLookup::NotFound => target.trim().to_string(),
+            }
         };
         let cleared = registry.clear_alias(&canonical_id);
         let changed = cleared.is_some();
@@ -952,7 +1273,7 @@ pub fn run_devices_wifi(
 }
 
 /// Formats a list of devices into compact plain-text lines showing real names,
-/// iOS versions, and custom aliases.
+/// OS versions, form-factor / OS tags, and custom aliases.
 #[must_use]
 pub fn format_devices_compact(devices: &[UnifiedDevice]) -> String {
     if devices.is_empty() {
@@ -964,43 +1285,89 @@ pub fn format_devices_compact(devices: &[UnifiedDevice]) -> String {
             out.push('\n');
         }
         let transport = dev.transport.as_deref().unwrap_or("-");
-        let base_name = dev
-            .name
-            .as_deref()
-            .or(dev.model.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let alias = dev
-            .alias
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let mut label = match (alias, base_name) {
-            (Some(a), Some(n)) if a.eq_ignore_ascii_case(n) => a.to_string(),
-            (Some(a), Some(n)) => format!("{a} [{n}]"),
-            (Some(a), None) => a.to_string(),
-            (None, Some(n)) => n.to_string(),
-            (None, None) => "-".to_string(),
+        let label = format_device_display_label(dev);
+        let form_tag = match (dev.form_factor, dev.device_os) {
+            (Some(ff), Some(os)) => format!("  [{ff}/{os}]"),
+            (Some(ff), None) => format!("  [{ff}]"),
+            (None, Some(os)) => format!("  [{os}]"),
+            (None, None) => String::new(),
         };
-        if let Some(ver) = dev
-            .ios_version
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if label == "-" {
-                label = format!("iOS {ver}");
-            } else {
-                let _ = write!(label, " (iOS {ver})");
-            }
-        }
         let _ = write!(
             out,
-            "{}  {}  {}  {}  {}  ({})",
+            "{}  {}  {}  {}  {}{form_tag}  ({})",
             dev.platform, dev.id, dev.state, transport, label, dev.driver
         );
     }
     out
+}
+
+/// Formats a list of devices as a clean Markdown table including `formFactor` and `deviceOs`.
+#[must_use]
+pub fn format_devices_markdown(devices: &[UnifiedDevice]) -> String {
+    if devices.is_empty() {
+        return "# Devices\n\n_(no devices found)_".to_string();
+    }
+    let mut out = String::from(
+        "# Devices\n\n| Platform | Form Factor | OS | ID | State | Transport | Name | Driver |\n| --- | --- | --- | --- | --- | --- | --- | --- |",
+    );
+    for dev in devices {
+        let ff = dev.form_factor.map_or("-", FormFactor::as_str);
+        let os = dev.device_os.map_or("-", DeviceOs::as_str);
+        let transport = dev.transport.as_deref().unwrap_or("-");
+        let label = format_device_display_label(dev);
+        let _ = write!(
+            out,
+            "\n| {} | {} | {} | {} | {} | {} | {} | {} |",
+            dev.platform,
+            ff,
+            os,
+            escape_md_cell(&dev.id),
+            escape_md_cell(&dev.state),
+            escape_md_cell(transport),
+            escape_md_cell(&label),
+            escape_md_cell(&dev.driver),
+        );
+    }
+    out
+}
+
+fn format_device_display_label(dev: &UnifiedDevice) -> String {
+    let base_name = dev
+        .name
+        .as_deref()
+        .or(dev.model.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let alias = dev
+        .alias
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut label = match (alias, base_name) {
+        (Some(a), Some(n)) if a.eq_ignore_ascii_case(n) => a.to_string(),
+        (Some(a), Some(n)) => format!("{a} [{n}]"),
+        (Some(a), None) => a.to_string(),
+        (None, Some(n)) => n.to_string(),
+        (None, None) => "-".to_string(),
+    };
+    if let Some(ver) = dev
+        .ios_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let os_name = dev.device_os.map_or("iOS", DeviceOs::display_label);
+        if label == "-" {
+            label = format!("{os_name} {ver}");
+        } else {
+            let _ = write!(label, " ({os_name} {ver})");
+        }
+    }
+    label
+}
+
+fn escape_md_cell(raw: &str) -> String {
+    raw.replace('|', "\\|").replace(['\r', '\n'], " ")
 }
 
 /// Smart default selection when no `--device` flag is passed.
@@ -1098,7 +1465,18 @@ pub fn resolve_local_device_id(
     platform: Option<Platform>,
 ) -> Result<String, CliError> {
     let registry = load_default_device_registry_best_effort();
-    let fast_devices = discover_local_devices(platform, None, false)?;
+    if platform != Some(Platform::Android) {
+        let vphones = discover_vphone_devices();
+        if let Some(vp) = resolve_vphone_query(&vphones, explicit)? {
+            return Ok(vp.id.clone());
+        }
+        if let Some(entry) = registry.resolve_alias(explicit) {
+            if let Some(vp) = resolve_vphone_query(&vphones, &entry.id)? {
+                return Ok(vp.id.clone());
+            }
+        }
+    }
+    let fast_devices = discover_local_devices(platform, None, None, None, false)?;
     let fast_resolvable: Vec<ResolvableDevice> = fast_devices
         .iter()
         .map(UnifiedDevice::to_resolvable)
@@ -1120,7 +1498,7 @@ pub fn resolve_local_device_id(
         return Ok(entry.id.clone());
     }
 
-    let detailed = discover_local_devices(platform, None, true)?;
+    let detailed = discover_local_devices(platform, None, None, None, true)?;
     let resolvable: Vec<ResolvableDevice> =
         detailed.iter().map(UnifiedDevice::to_resolvable).collect();
     match resolve_device_query(explicit, &resolvable, &registry)? {
@@ -1130,6 +1508,36 @@ pub fn resolve_local_device_id(
 }
 
 fn resolve_local_target(global: &GlobalOptions) -> Result<ResolvedLocalTarget, CliError> {
+    if let Some(endpoint) = resolve_explicit_vphone_endpoint(
+        global.vphone_sock.as_deref(),
+        global.vphone_url.as_deref(),
+    )
+    .map_err(|e| CliError::bad_request("bad_request", e))?
+    {
+        if global.platform == Some(Platform::Android) {
+            return Err(CliError::bad_request(
+                "bad_request",
+                "--vphone-sock / --vphone-url target iOS virtual devices and cannot be combined with --platform android",
+            ));
+        }
+        let probed = probe_vphone_endpoint(&endpoint, None).map_err(|err| {
+            CliError::runtime(
+                "device_unavailable",
+                format!(
+                    "vphone endpoint {} is not reachable: {err}",
+                    endpoint.display_target()
+                ),
+            )
+        })?;
+        if let Some(raw_device) = global.device.as_deref() {
+            let registry = load_default_device_registry_best_effort();
+            verify_explicit_vphone_device_match(&probed, raw_device, &registry)?;
+        }
+        let device_id = probed.id;
+        let backend = VphoneBackend::new(device_id.clone(), endpoint);
+        return Ok(ResolvedLocalTarget::IosVphone { device_id, backend });
+    }
+
     if let Some(raw_wda) = &global.wda_url {
         let normalized =
             resolve_wda_url(Some(raw_wda)).map_err(|e| CliError::bad_request("bad_request", e))?;
@@ -1244,6 +1652,7 @@ fn prefers_wda(ep: &ReadyWdaEndpoint) -> bool {
 fn target_from_selected_unified(
     selected: &UnifiedDevice,
     ready_wda: &[ReadyWdaEndpoint],
+    vphones: &[VphoneDeviceInfo],
     native_driver: Option<NativeIosDriver>,
 ) -> Result<ResolvedLocalTarget, CliError> {
     if selected.platform == "android" {
@@ -1264,6 +1673,27 @@ fn target_from_selected_unified(
         return Ok(ResolvedLocalTarget::Android {
             serial: selected.id.clone(),
         });
+    }
+
+    if selected.driver == "vphone" {
+        let matched = match vphones.iter().find(|v| v.id == selected.id) {
+            Some(vp) => Some(vp),
+            None => resolve_vphone_query(vphones, &selected.id)?,
+        };
+        if let Some(vp) = matched {
+            let backend = VphoneBackend::new(vp.id.clone(), vp.endpoint.clone());
+            return Ok(ResolvedLocalTarget::IosVphone {
+                device_id: vp.id.clone(),
+                backend,
+            });
+        }
+        return Err(CliError::runtime(
+            "device_unavailable",
+            format!(
+                "vphone device {} is no longer reachable",
+                selected.friendly_label()
+            ),
+        ));
     }
 
     if selected.driver == "wda" {
@@ -1301,6 +1731,7 @@ fn target_from_selected_unified(
 fn resolve_ios_target(explicit: Option<&str>) -> Result<ResolvedLocalTarget, CliError> {
     let registry = load_default_device_registry_best_effort();
     let ready_wda = discover_ready_wda_endpoints(true);
+    let vphones = discover_vphone_devices();
     let mut native_driver = NativeIosDriver::discover().ok();
     let fast_ios = native_driver
         .as_ref()
@@ -1308,6 +1739,14 @@ fn resolve_ios_target(explicit: Option<&str>) -> Result<ResolvedLocalTarget, Cli
         .unwrap_or_default();
 
     if let Some(query) = explicit {
+        if let Some(vp) = resolve_vphone_query(&vphones, query)? {
+            let backend = VphoneBackend::new(vp.id.clone(), vp.endpoint.clone());
+            return Ok(ResolvedLocalTarget::IosVphone {
+                device_id: vp.id.clone(),
+                backend,
+            });
+        }
+
         // Fast path: exact ID / same_udid or custom alias resolved without extra lockdown probes.
         let fast_target_id = if ready_wda
             .iter()
@@ -1322,6 +1761,13 @@ fn resolve_ios_target(explicit: Option<&str>) -> Result<ResolvedLocalTarget, Cli
         };
 
         if let Some((id, alias_label)) = fast_target_id {
+            if let Some(vp) = resolve_vphone_query(&vphones, &id)? {
+                let backend = VphoneBackend::new(vp.id.clone(), vp.endpoint.clone());
+                return Ok(ResolvedLocalTarget::IosVphone {
+                    device_id: vp.id.clone(),
+                    backend,
+                });
+            }
             if let Some(ep) = ready_wda
                 .iter()
                 .find(|ep| (same_udid(&ep.id, &id) || ep.url == id) && prefers_wda(ep))
@@ -1366,8 +1812,8 @@ fn resolve_ios_target(explicit: Option<&str>) -> Result<ResolvedLocalTarget, Cli
             }
         }
 
-        // Slow path: resolve by real display name via enriched lockdown metadata + simulators.
-        let detailed = discover_local_devices(Some(Platform::Ios), None, true)?;
+        // Slow path: resolve by real display name via enriched lockdown metadata + vphones + simulators.
+        let detailed = discover_local_devices(Some(Platform::Ios), None, None, None, true)?;
         let resolvable: Vec<ResolvableDevice> =
             detailed.iter().map(UnifiedDevice::to_resolvable).collect();
         match resolve_device_query(query, &resolvable, &registry)? {
@@ -1376,7 +1822,12 @@ fn resolve_ios_target(explicit: Option<&str>) -> Result<ResolvedLocalTarget, Cli
                     .iter()
                     .find(|d| same_udid(&d.id, &id) || d.id == id)
                 {
-                    return target_from_selected_unified(dev, &ready_wda, native_driver.take());
+                    return target_from_selected_unified(
+                        dev,
+                        &ready_wda,
+                        &vphones,
+                        native_driver.take(),
+                    );
                 }
             }
             DeviceLookup::MatchedStoredAlias { alias, id } => {
@@ -1413,6 +1864,14 @@ fn resolve_ios_target(explicit: Option<&str>) -> Result<ResolvedLocalTarget, Cli
             distinct_ids.push(ep.id.clone());
         }
     }
+    for vp in &vphones {
+        let already = distinct_ids.iter().any(|existing| {
+            existing == &vp.id || vp.udid.as_deref().is_some_and(|u| same_udid(existing, u))
+        });
+        if !already {
+            distinct_ids.push(vp.id.clone());
+        }
+    }
     for sim in &booted_sims {
         if !distinct_ids
             .iter()
@@ -1424,15 +1883,22 @@ fn resolve_ios_target(explicit: Option<&str>) -> Result<ResolvedLocalTarget, Cli
 
     if distinct_ids.is_empty() {
         let msg = if cfg!(target_os = "macos") {
-            "no iOS device found; connect an iOS 27+ iPhone over USB, Wi-Fi, or Tailscale, run `phone wda start` (iOS 26) or `phone wda start --simulator`, or pass --wda-url <url>"
+            "no iOS device found; connect an iOS 27+ iPhone over USB, Wi-Fi, or Tailscale, start a local vphone-cli 3.x VM, run `phone wda start` (iOS 26) or `phone wda start --simulator`, or pass --wda-url <url>"
         } else {
-            "no iOS device found; connect an iOS 27+ iPhone over USB, Wi-Fi, or Tailscale, or pass --wda-url <url>"
+            "no iOS device found; connect an iOS 27+ iPhone over USB, Wi-Fi, or Tailscale, start a local vphone-cli 3.x VM, or pass --wda-url <url>"
         };
         return Err(CliError::runtime("device_unavailable", msg));
     }
 
     if distinct_ids.len() == 1 {
         let only_id = &distinct_ids[0];
+        if let Some(vp) = vphones.iter().find(|v| v.matches_query(only_id)) {
+            let backend = VphoneBackend::new(vp.id.clone(), vp.endpoint.clone());
+            return Ok(ResolvedLocalTarget::IosVphone {
+                device_id: vp.id.clone(),
+                backend,
+            });
+        }
         if let Some(ep) = ready_wda
             .iter()
             .find(|ep| same_udid(&ep.id, only_id) && (prefers_wda(ep) || fast_ios.is_empty()))
@@ -1454,15 +1920,16 @@ fn resolve_ios_target(explicit: Option<&str>) -> Result<ResolvedLocalTarget, Cli
         }
     }
 
-    let detailed = discover_local_devices(Some(Platform::Ios), None, true)?;
+    let detailed = discover_local_devices(Some(Platform::Ios), None, None, None, true)?;
     let selected = select_default_local_device(&detailed)?;
-    target_from_selected_unified(selected, &ready_wda, native_driver.take())
+    target_from_selected_unified(selected, &ready_wda, &vphones, native_driver.take())
 }
 
 #[allow(clippy::too_many_lines)]
 fn resolve_auto_target(explicit: Option<&str>) -> Result<ResolvedLocalTarget, CliError> {
     let registry = load_default_device_registry_best_effort();
     let adb_list = AdbClient::global().list_devices().unwrap_or_default();
+    let vphones = discover_vphone_devices();
     let mut native_driver = NativeIosDriver::discover().ok();
     let fast_ios = native_driver
         .as_ref()
@@ -1474,6 +1941,14 @@ fn resolve_auto_target(explicit: Option<&str>) -> Result<ResolvedLocalTarget, Cl
     let ready_wda = discover_ready_wda_endpoints(probe_default_wda);
 
     if let Some(query) = explicit {
+        if let Some(vp) = resolve_vphone_query(&vphones, query)? {
+            let backend = VphoneBackend::new(vp.id.clone(), vp.endpoint.clone());
+            return Ok(ResolvedLocalTarget::IosVphone {
+                device_id: vp.id.clone(),
+                backend,
+            });
+        }
+
         // Fast path: exact ID / same_udid or custom alias resolved without extra lockdown probes.
         let alias_entry = if adb_list.iter().any(|d| d.serial == query)
             || fast_ios.iter().any(|d| same_udid(&d.id, query))
@@ -1487,6 +1962,13 @@ fn resolve_auto_target(explicit: Option<&str>) -> Result<ResolvedLocalTarget, Cl
         };
         let lookup_id = alias_entry.map_or(query, |e| e.id.as_str());
 
+        if let Some(vp) = resolve_vphone_query(&vphones, lookup_id)? {
+            let backend = VphoneBackend::new(vp.id.clone(), vp.endpoint.clone());
+            return Ok(ResolvedLocalTarget::IosVphone {
+                device_id: vp.id.clone(),
+                backend,
+            });
+        }
         if let Some(dev) = adb_list.iter().find(|d| d.serial == lookup_id) {
             if !dev.state.is_authorized() {
                 return Err(CliError::runtime(
@@ -1553,8 +2035,8 @@ fn resolve_auto_target(explicit: Option<&str>) -> Result<ResolvedLocalTarget, Cl
             ));
         }
 
-        // Slow path: resolve by real display name across Android + enriched iOS + simulators.
-        let detailed = discover_local_devices(None, None, true)?;
+        // Slow path: resolve by real display name across Android + enriched iOS + vphones + simulators.
+        let detailed = discover_local_devices(None, None, None, None, true)?;
         let resolvable: Vec<ResolvableDevice> =
             detailed.iter().map(UnifiedDevice::to_resolvable).collect();
         match resolve_device_query(query, &resolvable, &registry)? {
@@ -1563,7 +2045,12 @@ fn resolve_auto_target(explicit: Option<&str>) -> Result<ResolvedLocalTarget, Cl
                     .iter()
                     .find(|d| d.id == id || (d.platform == "ios" && same_udid(&d.id, &id)))
                 {
-                    return target_from_selected_unified(dev, &ready_wda, native_driver.take());
+                    return target_from_selected_unified(
+                        dev,
+                        &ready_wda,
+                        &vphones,
+                        native_driver.take(),
+                    );
                 }
             }
             DeviceLookup::MatchedStoredAlias { alias, id } => {
@@ -1604,6 +2091,14 @@ fn resolve_auto_target(explicit: Option<&str>) -> Result<ResolvedLocalTarget, Cl
             distinct_ios.push(ep.id.clone());
         }
     }
+    for vp in &vphones {
+        let already = distinct_ios.iter().any(|existing| {
+            existing == &vp.id || vp.udid.as_deref().is_some_and(|u| same_udid(existing, u))
+        });
+        if !already {
+            distinct_ios.push(vp.id.clone());
+        }
+    }
     for sim in &booted_sims {
         if !distinct_ios
             .iter()
@@ -1629,6 +2124,13 @@ fn resolve_auto_target(explicit: Option<&str>) -> Result<ResolvedLocalTarget, Cl
                 });
             }
         } else if let Some(only_id) = distinct_ios.first() {
+            if let Some(vp) = vphones.iter().find(|v| v.matches_query(only_id)) {
+                let backend = VphoneBackend::new(vp.id.clone(), vp.endpoint.clone());
+                return Ok(ResolvedLocalTarget::IosVphone {
+                    device_id: vp.id.clone(),
+                    backend,
+                });
+            }
             if let Some(ep) = ready_wda
                 .iter()
                 .find(|ep| same_udid(&ep.id, only_id) && (prefers_wda(ep) || fast_ios.is_empty()))
@@ -1652,9 +2154,9 @@ fn resolve_auto_target(explicit: Option<&str>) -> Result<ResolvedLocalTarget, Cl
     }
 
     // Multiple local devices (or single non-ready device): enrich and run smart default selection.
-    let detailed = discover_local_devices(None, None, true)?;
+    let detailed = discover_local_devices(None, None, None, None, true)?;
     let selected = select_default_local_device(&detailed)?;
-    target_from_selected_unified(selected, &ready_wda, native_driver.take())
+    target_from_selected_unified(selected, &ready_wda, &vphones, native_driver.take())
 }
 
 pub(crate) fn with_local_engine<F>(global: &GlobalOptions, f: F) -> Result<CommandOutput, CliError>
@@ -1712,6 +2214,7 @@ where
                 wda_client,
             })
         }
+        ResolvedLocalTarget::IosVphone { backend, .. } => BoxedLocalBackend::Vphone(backend),
     };
 
     let mut engine = InteractEngine::new(backend);
@@ -1729,6 +2232,7 @@ where
 pub(crate) enum BoxedLocalBackend {
     Android(LocalAdbBackend),
     Ios(LocalIosBackend),
+    Vphone(VphoneBackend),
 }
 
 impl BoxedLocalBackend {
@@ -1736,13 +2240,14 @@ impl BoxedLocalBackend {
         match self {
             Self::Android(_) => "adb",
             Self::Ios(ios) => ios.driver_name,
+            Self::Vphone(_) => "vphone",
         }
     }
 
     pub(crate) fn android_serial(&self) -> Option<&str> {
         match self {
             Self::Android(b) => b.client.serial(),
-            Self::Ios(_) => None,
+            Self::Ios(_) | Self::Vphone(_) => None,
         }
     }
 
@@ -1750,6 +2255,9 @@ impl BoxedLocalBackend {
         match self {
             Self::Android(b) => b.screenshot(),
             Self::Ios(b) => b.screenshot(),
+            Self::Vphone(b) => b
+                .screenshot()
+                .map_err(|e| CliError::runtime("screenshot_error", e)),
         }
     }
 }
@@ -1789,6 +2297,10 @@ pub(crate) fn open_local_live_device(global: &GlobalOptions) -> Result<LocalLive
                 inner: Box::new(adapter),
                 wda_client,
             })
+        }
+        ResolvedLocalTarget::IosVphone { backend, .. } => {
+            initial_size = backend.last_screen_size();
+            BoxedLocalBackend::Vphone(backend)
         }
     };
 
@@ -1865,6 +2377,7 @@ impl InteractBackend for BoxedLocalBackend {
         match self {
             Self::Android(b) => b.platform(),
             Self::Ios(b) => b.platform(),
+            Self::Vphone(b) => b.platform(),
         }
     }
 
@@ -1872,6 +2385,7 @@ impl InteractBackend for BoxedLocalBackend {
         match self {
             Self::Android(b) => b.read_screen(),
             Self::Ios(b) => b.read_screen(),
+            Self::Vphone(b) => b.read_screen(),
         }
     }
 
@@ -1879,6 +2393,7 @@ impl InteractBackend for BoxedLocalBackend {
         match self {
             Self::Android(b) => b.tap(point),
             Self::Ios(b) => b.tap(point),
+            Self::Vphone(b) => b.tap(point),
         }
     }
 
@@ -1886,6 +2401,7 @@ impl InteractBackend for BoxedLocalBackend {
         match self {
             Self::Android(b) => b.type_text(text, clear),
             Self::Ios(b) => b.type_text(text, clear),
+            Self::Vphone(b) => b.type_text(text, clear),
         }
     }
 
@@ -1893,6 +2409,7 @@ impl InteractBackend for BoxedLocalBackend {
         match self {
             Self::Android(b) => b.set_value(frame, value),
             Self::Ios(b) => b.set_value(frame, value),
+            Self::Vphone(b) => b.set_value(frame, value),
         }
     }
 
@@ -1900,6 +2417,7 @@ impl InteractBackend for BoxedLocalBackend {
         match self {
             Self::Android(b) => b.swipe(start, end, duration_ms),
             Self::Ios(b) => b.swipe(start, end, duration_ms),
+            Self::Vphone(b) => b.swipe(start, end, duration_ms),
         }
     }
 
@@ -1907,6 +2425,7 @@ impl InteractBackend for BoxedLocalBackend {
         match self {
             Self::Android(b) => b.key(key, key_code),
             Self::Ios(b) => b.key(key, key_code),
+            Self::Vphone(b) => b.key(key, key_code),
         }
     }
 
@@ -1914,6 +2433,7 @@ impl InteractBackend for BoxedLocalBackend {
         match self {
             Self::Android(b) => b.back(),
             Self::Ios(b) => b.back(),
+            Self::Vphone(b) => b.back(),
         }
     }
 
@@ -1921,6 +2441,7 @@ impl InteractBackend for BoxedLocalBackend {
         match self {
             Self::Android(b) => b.home(),
             Self::Ios(b) => b.home(),
+            Self::Vphone(b) => b.home(),
         }
     }
 
@@ -1928,6 +2449,7 @@ impl InteractBackend for BoxedLocalBackend {
         match self {
             Self::Android(b) => b.recent(),
             Self::Ios(b) => b.recent(),
+            Self::Vphone(b) => b.recent(),
         }
     }
 
@@ -1935,6 +2457,7 @@ impl InteractBackend for BoxedLocalBackend {
         match self {
             Self::Android(b) => b.open_app(app, activity),
             Self::Ios(b) => b.open_app(app, activity),
+            Self::Vphone(b) => b.open_app(app, activity),
         }
     }
 }
@@ -2153,8 +2676,17 @@ pub fn execute_engine_type<B: InteractBackend>(
     engine: &mut InteractEngine<B>,
     spec: &TypeSpec,
 ) -> Result<CommandOutput, CliError> {
+    let (out, _) = execute_engine_type_with_point(engine, spec)?;
+    Ok(out)
+}
+
+fn execute_engine_type_with_point<B: InteractBackend>(
+    engine: &mut InteractEngine<B>,
+    spec: &TypeSpec,
+) -> Result<(CommandOutput, Option<Point>), CliError> {
     let mut target_ref: Option<String> = None;
     let mut target_label: Option<String> = None;
+    let mut target_point: Option<Point> = None;
 
     if let Some(target) = &spec.target {
         let dispatch = engine
@@ -2165,6 +2697,7 @@ pub fn execute_engine_type<B: InteractBackend>(
                 resolved
             }
         };
+        target_point = Some(resolved.point);
         target_ref = resolved.r#ref;
         target_label = resolved.semantic_label;
     } else {
@@ -2187,15 +2720,18 @@ pub fn execute_engine_type<B: InteractBackend>(
         "ok: typed text".to_string()
     };
 
-    Ok(CommandOutput::ok(
-        text,
-        json!({
-            "action": "type",
-            "ref": target_ref,
-            "label": target_label,
-            "clear": spec.clear,
-            "submit": spec.submit,
-        }),
+    Ok((
+        CommandOutput::ok(
+            text,
+            json!({
+                "action": "type",
+                "ref": target_ref,
+                "label": target_label,
+                "clear": spec.clear,
+                "submit": spec.submit,
+            }),
+        ),
+        target_point,
     ))
 }
 
@@ -2318,13 +2854,20 @@ pub fn execute_engine_open<B: InteractBackend>(
     ))
 }
 
+pub(crate) fn active_screen_size<B: InteractBackend>(
+    engine: &InteractEngine<B>,
+) -> Option<ScreenSize> {
+    engine
+        .active_snapshot()
+        .and_then(|s| s.size)
+        .filter(|s| s.width > 0 && s.height > 0)
+}
+
 pub(crate) fn active_or_default_screen<B: InteractBackend>(
     engine: &InteractEngine<B>,
 ) -> ScreenSize {
-    if let Some(size) = engine.active_snapshot().and_then(|s| s.size) {
-        if size.width > 0 && size.height > 0 {
-            return size;
-        }
+    if let Some(size) = active_screen_size(engine) {
+        return size;
     }
     match engine.platform() {
         Platform::Android => DEFAULT_ANDROID_SCREEN,
@@ -2408,7 +2951,22 @@ pub fn run_local_read(
 ///
 /// Returns [`CliError`] on stale ref, missing element, or driver failure.
 pub fn run_local_tap(global: &GlobalOptions, spec: &TapSpec) -> Result<CommandOutput, CliError> {
-    with_local_engine(global, |engine, _| execute_engine_tap(engine, spec))
+    with_local_engine(global, |engine, session| {
+        let screen = active_screen_size(engine);
+        let out = execute_engine_tap(engine, spec)?;
+        if let (Some(x), Some(y)) = (
+            out.json["x"].as_i64().and_then(|v| i32::try_from(v).ok()),
+            out.json["y"].as_i64().and_then(|v| i32::try_from(v).ok()),
+        ) {
+            let label = out
+                .text
+                .strip_prefix("ok: tapped ")
+                .map_or_else(|| format!("tap ({x}, {y})"), |rest| format!("tap {rest}"));
+            let event = LiveActionEvent::tap("cli", label, Point { x, y }, screen);
+            record_live_action_event_best_effort(session.platform, &session.device, &event);
+        }
+        Ok(out)
+    })
 }
 
 /// Executes local `phone type`.
@@ -2417,7 +2975,22 @@ pub fn run_local_tap(global: &GlobalOptions, spec: &TapSpec) -> Result<CommandOu
 ///
 /// Returns [`CliError`] on stale ref, missing target, or driver failure.
 pub fn run_local_type(global: &GlobalOptions, spec: &TypeSpec) -> Result<CommandOutput, CliError> {
-    with_local_engine(global, |engine, _| execute_engine_type(engine, spec))
+    with_local_engine(global, |engine, session| {
+        let screen = active_screen_size(engine);
+        let (out, point) = execute_engine_type_with_point(engine, spec)?;
+        let label = out.json["ref"].as_str().map_or_else(
+            || {
+                out.json["label"].as_str().map_or_else(
+                    || "type text".to_string(),
+                    |lbl| format!("type into \"{lbl}\""),
+                )
+            },
+            |r| format!("type into {r}"),
+        );
+        let event = LiveActionEvent::type_action("cli", label, point, screen);
+        record_live_action_event_best_effort(session.platform, &session.device, &event);
+        Ok(out)
+    })
 }
 
 /// Executes local `phone swipe`.
@@ -2429,7 +3002,39 @@ pub fn run_local_swipe(
     global: &GlobalOptions,
     spec: &SwipeSpec,
 ) -> Result<CommandOutput, CliError> {
-    with_local_engine(global, |engine, _| execute_engine_swipe(engine, spec))
+    with_local_engine(global, |engine, session| {
+        let screen = active_screen_size(engine);
+        let out = execute_engine_swipe(engine, spec)?;
+        if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+            out.json["start"]["x"]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok()),
+            out.json["start"]["y"]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok()),
+            out.json["end"]["x"]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok()),
+            out.json["end"]["y"]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok()),
+        ) {
+            let label = out
+                .text
+                .strip_prefix("ok: swiped ")
+                .map_or_else(|| "swipe".to_string(), |rest| format!("swipe {rest}"));
+            let event = LiveActionEvent::gesture(
+                "cli",
+                "swipe",
+                label,
+                Point { x: x1, y: y1 },
+                Point { x: x2, y: y2 },
+                screen,
+            );
+            record_live_action_event_best_effort(session.platform, &session.device, &event);
+        }
+        Ok(out)
+    })
 }
 
 /// Executes local `phone scroll`.
@@ -2442,8 +3047,34 @@ pub fn run_local_scroll(
     direction: Direction,
     amount: f64,
 ) -> Result<CommandOutput, CliError> {
-    with_local_engine(global, |engine, _| {
-        execute_engine_scroll(engine, direction, amount)
+    with_local_engine(global, |engine, session| {
+        let screen = active_screen_size(engine);
+        let out = execute_engine_scroll(engine, direction, amount)?;
+        if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+            out.json["start"]["x"]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok()),
+            out.json["start"]["y"]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok()),
+            out.json["end"]["x"]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok()),
+            out.json["end"]["y"]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok()),
+        ) {
+            let event = LiveActionEvent::gesture(
+                "cli",
+                "scroll",
+                format!("scroll {}", direction.as_str()),
+                Point { x: x1, y: y1 },
+                Point { x: x2, y: y2 },
+                screen,
+            );
+            record_live_action_event_best_effort(session.platform, &session.device, &event);
+        }
+        Ok(out)
     })
 }
 
@@ -2453,7 +3084,12 @@ pub fn run_local_scroll(
 ///
 /// Returns [`CliError`] on unsupported key or driver failure.
 pub fn run_local_press(global: &GlobalOptions, key: &str) -> Result<CommandOutput, CliError> {
-    with_local_engine(global, |engine, _| execute_engine_press(engine, key))
+    with_local_engine(global, |engine, session| {
+        let out = execute_engine_press(engine, key)?;
+        let event = LiveActionEvent::banner("cli", "press", format!("press {key}"));
+        record_live_action_event_best_effort(session.platform, &session.device, &event);
+        Ok(out)
+    })
 }
 
 /// Executes local `phone open`.
@@ -2462,7 +3098,12 @@ pub fn run_local_press(global: &GlobalOptions, key: &str) -> Result<CommandOutpu
 ///
 /// Returns [`CliError`] on driver failure.
 pub fn run_local_open(global: &GlobalOptions, target: &str) -> Result<CommandOutput, CliError> {
-    with_local_engine(global, |engine, _| execute_engine_open(engine, target))
+    with_local_engine(global, |engine, session| {
+        let out = execute_engine_open(engine, target)?;
+        let event = LiveActionEvent::banner("cli", "open", format_open_action_label(target));
+        record_live_action_event_best_effort(session.platform, &session.device, &event);
+        Ok(out)
+    })
 }
 
 /// Executes local `phone screenshot`.
@@ -2503,6 +3144,9 @@ pub fn run_local_screenshot(
             mut adapter,
         } => adapter
             .screenshot(Some(&device_id))
+            .map_err(|e| CliError::runtime("screenshot_error", e))?,
+        ResolvedLocalTarget::IosVphone { mut backend, .. } => backend
+            .screenshot()
             .map_err(|e| CliError::runtime("screenshot_error", e))?,
     };
 

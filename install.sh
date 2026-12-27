@@ -1,9 +1,14 @@
 #!/bin/sh
 set -eu
 
-VERSION="${PHONE_CLI_VERSION:-0.5.0}"
+RAW_VERSION_OVERRIDE="${PHONE_CLI_VERSION:-}"
+RAW_BASE_URL_OVERRIDE="${PHONE_CLI_BASE_URL:-}"
+TRIMMED_VERSION_OVERRIDE=$(printf '%s' "$RAW_VERSION_OVERRIDE" | tr -d '[:space:]')
+TRIMMED_BASE_URL_OVERRIDE=$(printf '%s' "$RAW_BASE_URL_OVERRIDE" | tr -d '[:space:]')
+VERSION="${TRIMMED_VERSION_OVERRIDE:-0.6.0}"
 INSTALL_DIR="${PHONE_CLI_INSTALL_DIR:-$HOME/.local/bin}"
-BASE_URL="${PHONE_CLI_BASE_URL:-https://github.com/lusor-ai/phone-cli/releases/download}"
+BASE_URL="${TRIMMED_BASE_URL_OVERRIDE:-https://github.com/lusor-ai/phone-cli/releases/download}"
+SOURCE_BUILD_CMD="git clone https://github.com/lusor-ai/phone-cli && cd phone-cli/crates && cargo build --release -p phone-cli"
 
 die() {
   printf 'phone-cli installer: %s\n' "$*" >&2
@@ -61,6 +66,10 @@ case "$VERSION" in
   v*) TAG="$VERSION" ;;
   *) TAG="v$VERSION" ;;
 esac
+
+if [ "$TARGET" = "aarch64-unknown-linux-gnu" ] && [ -z "$TRIMMED_VERSION_OVERRIDE" ] && [ -z "$TRIMMED_BASE_URL_OVERRIDE" ]; then
+  die "no prebuilt ${TAG} binary archive is published for ${TARGET}. Build from source with Rust: ${SOURCE_BUILD_CMD}"
+fi
 
 ARCHIVE="phone-cli-${TAG}-${TARGET}.tar.gz"
 CLEAN_BASE=$(printf '%s' "$BASE_URL" | sed 's#/*$##')

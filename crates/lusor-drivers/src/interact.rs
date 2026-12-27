@@ -69,6 +69,9 @@ pub struct InteractElement {
     /// Disabled state when reported (used for continuity checks).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
+    /// Focused state when reported (for example Android `focused="true"` or iOS focus trait).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused: Option<bool>,
 }
 
 impl InteractElement {
@@ -89,6 +92,7 @@ impl InteractElement {
             checked: node.flags.checked,
             selected: node.flags.selected,
             disabled: (!node.flags.enabled).then_some(true),
+            focused: node.flags.focused.then_some(true),
         }
     }
 
@@ -1265,6 +1269,7 @@ mod tests {
             checked: None,
             selected: None,
             disabled: None,
+            focused: None,
         }
     }
 

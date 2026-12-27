@@ -1,9 +1,14 @@
 ---
 title: "iOS"
-description: "Control real iPhones on iOS 27+ over USB, Wi-Fi, or Tailscale with zero Xcode, or target iOS 17 to 26 and iOS Simulators with --wda-url."
+description: "Control real iPhones on iOS 27+ with zero Xcode, older iPhones and Xcode Simulators via WebDriverAgent, or local vphone-cli 3.x virtual Apple devices."
 ---
 
-`phone-cli` supports two local iPhone paths. Real iPhones on iOS 27 and later work directly through the built-in zero-Xcode driver over USB, Wi-Fi, or Tailscale. iPhones running iOS 17 to 26 and iOS Simulators work through `--wda-url` with WebDriverAgent.
+`phone-cli` supports three local iOS paths and one hosted path:
+
+- **Physical iPhone (iOS 27+, zero Xcode).** Built directly into the single `phone` binary over USB, Wi-Fi, or Tailscale on macOS, Linux, and Windows.
+- **Physical iPhone (iOS 17 to 26) and Xcode Simulator.** Uses WebDriverAgent via `phone wda start` (or `phone wda start --simulator`) on macOS or `--wda-url <url>` over an isolated tunnel or USB `iproxy`.
+- **Local `vphone-cli` 3.x virtual Apple device.** Runs real Apple firmware on Apple Silicon Macs with Full SIP enabled and zero Xcode, discovered automatically over `~/.vphone/machines/*/vphone.sock` or targeted with `--vphone-sock` / loopback `--vphone-url`.
+- **Lusor Cloud (`--cloud`).** Runs the same commands on hosted Cloud iPhones for unattended, parallel, or Linux-accessible jobs with real App Store apps.
 
 ## Built-in zero-Xcode iOS 27+
 
@@ -67,8 +72,48 @@ phone tap e3 --seq 1 --wda-url http://127.0.0.1:8100
 ```
 
 <Note>
-  Built-in iOS 27+ Safari and WebView inspection works via `phone browser` (with `phone cdp` kept as an alias) over the zero-Xcode driver. WebDriverAgent (`--wda-url`) does not expose WebInspector.
+  Built-in iOS 27+ Safari and WebView inspection works via `phone browser` (with `phone cdp` kept as an alias) over the zero-Xcode driver. WebDriverAgent (`--wda-url`) and local `vphone` sockets do not expose WebInspector.
 </Note>
+
+## Local `vphone-cli` 3.x virtual Apple devices
+
+[`vphone-cli`](https://github.com/Lakr233/vphone-cli) 3.x boots real Apple OS virtual machines (iPhone, iPad, Apple TV, Apple Watch, and Vision) on Apple Silicon Macs with Full SIP enabled and zero Xcode.
+
+### Automatic discovery
+
+When a `vphone-cli` 3.x VM is running, `phone devices` and `phone doctor ios` discover it automatically by scanning `~/.vphone/machines/*/vphone.sock` (and `~/Library/Application Support/vphone-launchpad/machines/*/vphone.sock` on macOS, or `VPHONE_MACHINES_DIR` if overridden). Symlinks pointing to a real Unix socket are supported, and dead or stale sockets are skipped without hanging.
+
+`phone devices` classifies each Apple target into `formFactor` and `deviceOs` (`ios`, `ipados`, `tvos`, `watchos`, `visionos`, plus `foldable` for dual-screen iPhone models) from hardware model identifiers (`iPhone`, `iPad`, `AppleTV`, `Watch`, `RealityDevice`) and Simulator runtimes while keeping `platform: "ios"` for backward compatibility. TV remote keys (`dpad_up`, `dpad_down`, `dpad_left`, `dpad_right`, `dpad_center`/`select`, `menu`, `play_pause`, `media_next`, `media_prev`, `channel_up`, `channel_down`, `mute`, `captions`, `guide`, `info`) and watch keys (`stem_primary`/`crown`, `stem_1`, `stem_2`, `stem_3`, `sleep`, `wakeup`) dispatch through `vphoned` `input.key`, `input.button`, and `input.hid`, and `phone snapshot` / `phone read` render `[focused]` on focused elements.
+
+```bash
+phone devices
+phone snapshot -i -d ios27
+phone tap e3 --seq 1 -d vphone:ios27
+phone open https://example.com -d ios27
+phone screenshot ./vphone.png -d ios27
+```
+
+Target a discovered VM with `-d <vm-name>`, `-d vphone:<vm-name>`, `-d <udid>`, or a custom alias from `phone devices rename`. When a single local VM is the only ready device, bare `phone` commands select it automatically.
+
+### Explicit socket or loopback HTTP API
+
+You can also target a VM explicitly with `--vphone-sock <path>` (`VPHONE_SOCK`) or a loopback-only HTTP endpoint with `--vphone-url http://127.0.0.1:<port>` (`VPHONE_API_URL` and optional `VPHONE_API_TOKEN` Bearer token). Non-loopback HTTP URLs are rejected.
+
+```bash
+phone snapshot -i --vphone-sock ~/.vphone/machines/ios27/vphone.sock
+VPHONE_API_TOKEN="<token>" phone snapshot -i --vphone-url http://127.0.0.1:8080
+```
+
+### Physical iPhone vs Xcode Simulator vs local `vphone` vs `--cloud`
+
+| Path | Hardware and Xcode | Screen tree and apps | Best fit |
+| --- | --- | --- | --- |
+| Physical iPhone (iOS 27+) | Real iPhone over USB, Wi-Fi, or Tailscale; zero Xcode. | Native iOS accessibility tree, HID input, real logged-in App Store apps. | Personal automation and testing on your own phone. |
+| Xcode Simulator | macOS with Xcode (`phone wda start --simulator`). | WebDriverAgent tree; local Xcode builds only, no App Store apps. | Fast local iOS app development inside Xcode. |
+| Local `vphone-cli` 3.x VM | Apple Silicon Mac, Full SIP enabled, zero Xcode. | Native `ui.tree` accessibility tree, HID input, FrontBoard URL open, decrypted IPAs. | Local virtual iPhones and multi-device Apple VMs without Xcode. |
+| Lusor Cloud (`--cloud`) | Any OS, including Linux and CI, with `LUSOR_API_KEY`. | Hosted Cloud iPhones with real App Store apps, proxies, and parallel runs. | Unattended workflows, CI pipelines, and scaled agent runs. |
+
+Carryseed (`everettjf/carryseed`) is a separate Mac project that runs iOS userland binaries via syscall translation with OCR-only screen reading and no encrypted App Store apps. It can coexist on the same Mac alongside `phone-cli`, while `phone-cli` remains the single CLI and MCP for physical iPhones, Xcode Simulators, local `vphone-cli` 3.x VMs, Android, and `--cloud` with native accessibility trees and generational `{ ref, seq }` refs.
 
 ## Troubleshooting iOS
 

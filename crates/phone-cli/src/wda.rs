@@ -15,8 +15,8 @@
 //! `0o600` atomic files, and symlink refusal.
 
 use std::fmt::Write as _;
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -72,13 +72,12 @@ const XCODE_TEAM_KEYS: [&str; 2] = ["IDEProvisioningTeamByIdentifier", "IDEProvi
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const READY_POLL_INTERVAL: Duration = Duration::from_millis(400);
 const BUILD_TIMEOUT_POLL: Duration = Duration::from_millis(50);
-const STALE_LOCK_GRACE: Duration = Duration::from_secs(2);
 const STOP_GRACE_MAX: Duration = Duration::from_secs(10);
 const TERM_WAIT: Duration = Duration::from_secs(3);
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Booted iOS Simulator discovered via `xcrun simctl list devices booted -j`.
+/// Booted Apple Simulator discovered via `xcrun simctl list devices booted -j`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SimulatorDevice {
@@ -90,6 +89,9 @@ pub struct SimulatorDevice {
     pub runtime: String,
     /// Simulator state (`Booted`).
     pub state: String,
+    /// `CoreSimulator` device type identifier (for example `com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M4`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_type_identifier: Option<String>,
 }
 
 /// Candidate Apple development signing team discovered on macOS.
@@ -236,23 +238,14 @@ pub enum TimedCommandError {
     },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WdaPortLockRecord {
-    pid: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    process_started_at: Option<String>,
-    port: u16,
-    token: String,
-}
-
 /// Exclusive per-port launch lock under `~/.phone-cli/wda/` held across port check, build,
 /// launch, readiness verification, and state-file persistence.
 #[must_use]
 #[derive(Debug)]
 pub struct WdaPortLock {
     path: PathBuf,
-    payload: String,
+    // INVARIANT: holding the open file descriptor retains the OS advisory lock; never unlink the lockfile.
+    _file: File,
 }
 
 impl WdaPortLock {
@@ -268,101 +261,102 @@ impl WdaPortLock {
         let resolved = resolve_path(wda_dir);
         ensure_private_dir(&resolved, "wda directory")?;
         let lock_path = wda_port_lock_path(&resolved, port);
-        let record = WdaPortLockRecord {
-            pid: std::process::id(),
-            process_started_at: process_start_time(std::process::id()),
-            port,
-            token: generate_instance_id(),
-        };
-        let encoded = serde_json::to_string(&record).map_err(|err| {
-            CliError::runtime(
-                "serialize_error",
-                format!("failed to encode wda port lock: {err}"),
-            )
-        })?;
-        let payload = format!("{encoded}\n");
 
-        for attempt in 0..2 {
-            if let Some(meta) = check_not_symlink(&lock_path, "wda port lock")? {
-                if !meta.is_file() {
-                    return Err(CliError::bad_request(
-                        "unsafe_path",
-                        format!(
-                            "wda port lock is not a regular file: {}",
-                            lock_path.display()
-                        ),
-                    ));
-                }
-            }
-
-            let mut opts = OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            match opts.open(&lock_path) {
-                Ok(mut file) => {
-                    if let Err(err) = file
-                        .write_all(payload.as_bytes())
-                        .and_then(|()| file.sync_all())
-                    {
-                        drop(file);
-                        let _ = fs::remove_file(&lock_path);
-                        return Err(CliError::runtime(
-                            "io_error",
-                            format!("failed to write wda port lock: {err}"),
-                        ));
-                    }
-                    return Ok(Self {
-                        path: lock_path,
-                        payload,
-                    });
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if attempt == 0 && try_reclaim_stale_port_lock(&lock_path) {
-                        continue;
-                    }
-                    return Err(CliError::runtime(
-                        "port_busy",
-                        format!(
-                            "another `phone wda start` is already in progress for port {port} (lock: {}); wait for it to finish or pass another --port",
-                            lock_path.display()
-                        ),
-                    ));
-                }
-                Err(err) => {
-                    return Err(CliError::runtime(
-                        "io_error",
-                        format!("failed to acquire wda port lock: {err}"),
-                    ));
-                }
+        if let Some(meta) = check_not_symlink(&lock_path, "wda port lock")? {
+            if !meta.is_file() {
+                return Err(CliError::bad_request(
+                    "unsafe_path",
+                    format!(
+                        "wda port lock is not a regular file: {}",
+                        lock_path.display()
+                    ),
+                ));
             }
         }
 
-        Err(CliError::runtime(
-            "port_busy",
-            format!(
-                "another `phone wda start` is already in progress for port {port}; wait for it to finish or pass another --port"
-            ),
-        ))
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+
+        let mut file = opts.open(&lock_path).map_err(|err| {
+            CliError::runtime("io_error", format!("failed to open wda port lock: {err}"))
+        })?;
+
+        let file_meta = file.metadata().map_err(|err| {
+            CliError::runtime(
+                "io_error",
+                format!("failed to inspect wda port lock: {err}"),
+            )
+        })?;
+        if !file_meta.is_file() {
+            return Err(CliError::bad_request(
+                "unsafe_path",
+                format!(
+                    "wda port lock is not a regular file: {}",
+                    lock_path.display()
+                ),
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let path_meta = fs::symlink_metadata(&lock_path).map_err(|err| {
+                CliError::bad_request(
+                    "unsafe_path",
+                    format!("wda port lock changed during open: {err}"),
+                )
+            })?;
+            if path_meta.file_type().is_symlink()
+                || !path_meta.is_file()
+                || path_meta.dev() != file_meta.dev()
+                || path_meta.ino() != file_meta.ino()
+            {
+                return Err(CliError::bad_request(
+                    "unsafe_path",
+                    format!(
+                        "wda port lock target changed during open: {}",
+                        lock_path.display()
+                    ),
+                ));
+            }
+        }
+
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = file
+                    .set_len(0)
+                    .and_then(|()| file.seek(SeekFrom::Start(0)))
+                    .and_then(|_| {
+                        writeln!(file, "{{\"pid\":{},\"port\":{port}}}", std::process::id())
+                    })
+                    .and_then(|()| file.flush());
+                Ok(Self {
+                    path: lock_path,
+                    _file: file,
+                })
+            }
+            Err(TryLockError::WouldBlock) => Err(CliError::runtime(
+                "port_busy",
+                format!(
+                    "another `phone wda start` is already in progress for port {port} (lock: {}); wait for it to finish or pass another --port",
+                    lock_path.display()
+                ),
+            )),
+            Err(TryLockError::Error(err)) => Err(CliError::runtime(
+                "io_error",
+                format!("failed to acquire wda port lock: {err}"),
+            )),
+        }
     }
 
     /// Returns the filesystem path of the acquired lock file.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
-    }
-}
-
-impl Drop for WdaPortLock {
-    fn drop(&mut self) {
-        if fs::symlink_metadata(&self.path).is_ok_and(|m| m.is_file())
-            && fs::read_to_string(&self.path).is_ok_and(|raw| raw == self.payload)
-        {
-            let _ = fs::remove_file(&self.path);
-        }
     }
 }
 
@@ -742,11 +736,18 @@ pub fn parse_booted_simulators(raw: &[u8]) -> Result<Vec<SimulatorDevice>, Strin
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or("iOS Simulator");
+                let device_type_identifier = item
+                    .get("deviceTypeIdentifier")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
                 booted.push(SimulatorDevice {
                     udid: udid.to_string(),
                     name: name.to_string(),
                     runtime: runtime.clone(),
                     state: "Booted".to_string(),
+                    device_type_identifier,
                 });
             }
         }
@@ -3772,61 +3773,6 @@ fn probe_listening_pids_on_port(port: u16) -> Option<Vec<PortListener>> {
         });
     }
     Some(listeners)
-}
-
-fn try_reclaim_stale_port_lock(lock_path: &Path) -> bool {
-    let Ok(meta) = fs::symlink_metadata(lock_path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    let Ok(modified) = meta.modified() else {
-        return false;
-    };
-    let Ok(age) = SystemTime::now().duration_since(modified) else {
-        return false;
-    };
-    if age < STALE_LOCK_GRACE {
-        return false;
-    }
-    let Ok(raw) = fs::read_to_string(lock_path) else {
-        return false;
-    };
-    let Ok(record) = serde_json::from_str::<WdaPortLockRecord>(&raw) else {
-        return false;
-    };
-    if record.pid == 0 || record.pid == std::process::id() {
-        return false;
-    }
-    if !is_process_definitely_dead(record.pid, record.process_started_at.as_deref()) {
-        return false;
-    }
-    if fs::read_to_string(lock_path).is_ok_and(|cur| cur == raw) {
-        fs::remove_file(lock_path).is_ok()
-    } else {
-        false
-    }
-}
-
-fn is_process_definitely_dead(pid: u32, expected_started_at: Option<&str>) -> bool {
-    let Ok(output) = Command::new("ps")
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .args(["-p", &pid.to_string(), "-o", "lstart="])
-        .stdin(Stdio::null())
-        .output()
-    else {
-        return false;
-    };
-    if !output.status.success() {
-        return true;
-    }
-    let actual = normalize_process_start_time(&String::from_utf8_lossy(&output.stdout));
-    if actual.is_empty() {
-        return true;
-    }
-    expected_started_at.is_some_and(|expected| !process_start_time_matches(Some(&actual), expected))
 }
 
 fn stop_spawned_supervisor(wda_dir: &Path, port: u16, instance_id: &str, child: &mut Child) {

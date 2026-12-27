@@ -1,21 +1,21 @@
 ---
 title: "MCP and agent skills"
-description: "Run the stdio phone mcp server, install the bundled phone-cli skill with phone skill install, or paste the universal setup prompt into your coding agent."
+description: "Run the local stdio phone mcp server, connect to the hosted remote MCP at https://mcp.phone-cli.dev/mcp, install the bundled phone-cli skill with phone skill install, or paste the universal setup prompt into your coding agent."
 ---
 
-`phone-cli` works with coding agents in two ways: through flat CLI commands guided by the bundled `phone` skill, or through the built-in stdio JSON-RPC 2.0 MCP server (`phone mcp`). Both paths run locally with no model API key and no Lusor account, and both support `--cloud` when you want Lusor Cloud Phones.
+`phone-cli` works with coding agents in three ways: through flat CLI commands guided by the bundled `phone` skill, through the built-in local stdio JSON-RPC 2.0 MCP server (`phone mcp`), or through the hosted remote Streamable HTTP MCP server (`https://mcp.phone-cli.dev/mcp`). Local CLI and local stdio `phone mcp` run on your machine with no model API key, no Lusor account, and zero cloud calls. Pass `--cloud` to local `phone` or `phone mcp` with `LUSOR_API_KEY`, or connect directly to `https://mcp.phone-cli.dev/mcp` over OAuth 2.1 with zero local CLI install, when you want to drive authenticated Lusor workspace devices.
 
 ## Universal setup prompt
 
-Paste this prompt into Claude Code, Codex, Cursor, OpenClaw, Hermes, or Pi to install `phone-cli`, register its skill, and connect your phone:
+Paste this prompt into Claude Code, Codex, Cursor, Gemini CLI, OpenClaw, Hermes, or Pi to install `phone-cli`, register its skill, and connect your phone:
 
 ```text
-Install phone-cli (`npm install -g phone-cli`, or run each command below with `npx -y phone-cli`), register the skill for this client (`phone skill install --agent <claude|codex|cursor|openclaw|hermes|pi> --scope user`, or `phone skill install --target <client-skills-dir>` for another client skill path), run `phone doctor`, and walk me through connecting my iPhone or Android phone using https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/onboarding.md and https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/install.md.
+Install phone-cli (`npm install -g phone-cli`, or run each command below with `npx -y phone-cli`), register the skill (`phone skill install`, or `phone skill install --agent <claude|codex|cursor|gemini|openclaw|hermes|pi> --scope user`, or `phone skill install --dir <client-skills-dir>`), run `phone doctor`, and walk me through connecting my iPhone or Android phone using https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/onboarding.md and https://github.com/lusor-ai/phone-cli/blob/main/skills/phone/install.md.
 ```
 
 ## Bundled agent skill (`phone skill`)
 
-Inspect the skill text or install it for a specific coding agent:
+Inspect the skill text, auto-install into all detected local coding agents, or target a specific agent:
 
 ```bash
 phone skill show
@@ -23,40 +23,75 @@ phone skill install
 phone skill install --agent claude --scope user
 phone skill install --agent codex --scope user
 phone skill install --agent cursor --scope project
+phone skill install --agent gemini --scope user
 phone skill install --agent openclaw --scope user
 phone skill install --agent hermes --scope user
 phone skill install --agent pi --scope user
-phone skill install --target ./custom-skills-dir
+phone skill install --dir ./custom-skills-dir
 ```
 
 ### Bundled skill files
 
-`phone skill install` embeds and installs all 4 bundled files together into the target skill directory: `SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`.
+`phone skill install` embeds and installs all 4 bundled files together into each target skill directory: `SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`.
 
-### Default install paths
+### Multi-agent auto-detection and default paths
 
-`--scope` defaults to `user` (your home directory). Pass `--scope project` to install into the current working directory, or pass `--target <dir>` to override the destination.
+`--scope` defaults to `user` (your home directory). Pass `--scope project` to scan or install inside the current working directory, or pass `--dir <dir>` (alias `--target <dir>`) to override the destination.
 
-For Claude Code, always pass `--agent claude` (for example, `phone skill install --agent claude --scope user`). Omitting `--agent` writes `.agents/skills/phone/SKILL.md`, which Claude Code does not discover automatically.
+When both `--agent` and `--dir`/`--target` are omitted, `phone skill install` scans existing agent root directories for the chosen scope, installs the 4-file bundle into every detected agent directory (deduplicated), and reports each path in text and JSON (`path`, `paths`, `agents`, `autoDetected`, `files`). If no agent root directories exist yet, it falls back to `.agents/skills/phone/SKILL.md`.
 
 | `--agent` | `--scope user` path | `--scope project` path |
 | --- | --- | --- |
 | `claude` | `~/.claude/skills/phone/SKILL.md` | `./.claude/skills/phone/SKILL.md` |
 | `codex` | `~/.codex/skills/phone/SKILL.md` | `./.codex/skills/phone/SKILL.md` |
 | `cursor` | `~/.cursor/skills/phone/SKILL.md` | `./.cursor/skills/phone/SKILL.md` |
+| `gemini` | `~/.gemini/skills/phone/SKILL.md` | `./.gemini/skills/phone/SKILL.md` |
 | `openclaw` | `~/.openclaw/skills/phone/SKILL.md` | `./.openclaw/skills/phone/SKILL.md` |
 | `hermes` | `~/.hermes/skills/phone/SKILL.md` | `./.hermes/skills/phone/SKILL.md` |
 | `pi` | `~/.pi/agent/skills/phone/SKILL.md` | `./.pi/skills/phone/SKILL.md` |
-| Omitted | `~/.agents/skills/phone/SKILL.md` | `./.agents/skills/phone/SKILL.md` |
+| Omitted | All detected agent roots above plus `~/.agents/skills/phone/SKILL.md` (falls back to `~/.agents/skills/phone/SKILL.md` if none exist) | All detected agent roots above plus `./.agents/skills/phone/SKILL.md` (falls back to `./.agents/skills/phone/SKILL.md` if none exist) |
 
-## Stdio MCP server (`phone mcp`)
+## Local stdio MCP server (`phone mcp`)
 
-`phone mcp` starts a stdio JSON-RPC 2.0 MCP server exposing 15 tools in `tools/list` and accepting 16 tool names (including the backward-compatible `phone_cdp` alias for `phone_browser`):
+`phone mcp` starts a local stdio JSON-RPC 2.0 MCP server exposing 15 tools in `tools/list` and accepting 16 tool names (including the backward-compatible `phone_cdp` alias for `phone_browser`). In default local mode, it reads local device accessibility trees with zero cloud calls:
 
 - **Core control, screen reading, and browser (12 tools in `tools/list`, 13 accepted names).** `phone_devices`, `phone_doctor`, `phone_snapshot`, `phone_read`, `phone_tap`, `phone_type`, `phone_swipe`, `phone_scroll`, `phone_press`, `phone_open`, `phone_screenshot`, and `phone_browser` (with `phone_cdp` kept as a backward-compatible alias).
 - **Read-only inline app maps (3 tools in `tools/list`).** `phone_map_show`, `phone_map_route`, and `phone_map_validate`. These three `phone_map_*` tools accept inline `map` JSON objects only and reject host file `path` arguments for safety; use local CLI `phone map` to read files from disk.
 
-Pass `--cloud` to `phone mcp` with `LUSOR_API_KEY` set in the process environment to drive Lusor Cloud Phones through the same `phone_*` tools.
+Pass `--cloud` to `phone mcp` with `LUSOR_API_KEY` set in the process environment to target Lusor Cloud Phones over stdio through the same `phone_*` tools.
+
+## Hosted remote MCP (`https://mcp.phone-cli.dev/mcp`)
+
+Connect remote MCP clients with zero local CLI installation using the hosted Streamable HTTP endpoint at `https://mcp.phone-cli.dev/mcp`. It supports OAuth 2.1 with Dynamic Client Registration (DCR) and PKCE S256, so ChatGPT, Codex, Perplexity, Claude Remote Connectors, Cursor, and other Streamable HTTP MCP clients can authorize against your Lusor workspace directly in the browser.
+
+Hosted remote MCP exposes 10 deterministic `phone_*` tools over authenticated Lusor workspace devices:
+
+- **Workspace discovery and diagnostics (2 read-only tools).** `phone_devices` and `phone_doctor`.
+- **Screen inspection (2 tools).** `phone_snapshot` and `phone_screenshot`. `phone_snapshot` stamps monotonic `seq` and `e0..eN` snapshot refs and returns a parked `session_id` so follow-up `phone_tap` and `phone_type` calls can target refs safely without holding the phone lease between turns. When a screen lacks a native accessibility tree, Lusor's hosted AI vision service (operated by Lusor, Inc.) parses the screenshot into labeled UI elements.
+- **Step-by-step actions (6 tools).** `phone_tap`, `phone_type`, `phone_swipe`, `phone_scroll`, `phone_press`, and `phone_open`. On `stale_ref`, the action does not run and returns a fresh screen so the agent can reselect safely.
+
+### Local stdio vs hosted remote MCP
+
+| Mode | Endpoint / command | Auth and install | Tools | Screen reading |
+| --- | --- | --- | --- | --- |
+| Local stdio | `phone mcp` | No account, no model API key; requires local `phone-cli` | 15 tools in `tools/list` (16 accepted names counting `phone_cdp` alias) | Local device accessibility trees with zero cloud calls |
+| Stdio with `--cloud` | `phone mcp --cloud` | `LUSOR_API_KEY`; requires local `phone-cli` | 15 tools in `tools/list` (16 accepted names counting `phone_cdp` alias) | Authenticated Lusor Cloud phones over stdio |
+| Hosted remote | `https://mcp.phone-cli.dev/mcp` | OAuth 2.1 (DCR + PKCE S256) or `Authorization: Bearer <LUSOR_API_KEY>`; zero local CLI install | 10 deterministic `phone_*` tools (`phone_devices`, `phone_doctor`, `phone_snapshot`, `phone_screenshot`, `phone_tap`, `phone_type`, `phone_swipe`, `phone_scroll`, `phone_press`, `phone_open`) | Authenticated Lusor workspace devices; hosted AI vision fallback (operated by Lusor, Inc.) when a screen lacks a native accessibility tree |
+
+For clients that configure remote Streamable HTTP MCP servers in JSON (such as Cursor or Claude Desktop / Remote Connectors):
+
+```json
+{
+  "mcpServers": {
+    "phone-cli": {
+      "type": "http",
+      "url": "https://mcp.phone-cli.dev/mcp"
+    }
+  }
+}
+```
+
+In ChatGPT, Perplexity, Claude Remote Connectors, or Codex, add `https://mcp.phone-cli.dev/mcp` as a remote MCP server URL and complete the browser OAuth 2.1 sign-in flow. You can also send `Authorization: Bearer <LUSOR_API_KEY>` when connecting from a headless client that uses static headers instead of OAuth.
 
 ## Client MCP configurations
 

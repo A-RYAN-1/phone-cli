@@ -4,7 +4,8 @@
 //! `type`, `swipe`, `scroll`, `press`, `open`, `screenshot`, `browser` / `cdp`, `map`, `walk`,
 //! `live`, `record`, `watch`, `wda`, `skill`, `mcp`) across local Android (`adb`), built-in
 //! zero-Xcode iOS 27+ ([`ios_native::InProcessIosNativeDriver`] or `WebDriverAgent` via `phone wda`
-//! / `--wda-url`), and optional Lusor Cloud Phones (`--cloud`).
+//! / `--wda-url`), local `vphone-cli` 3.x virtual Apple devices ([`vphone::VphoneBackend`]), and
+//! optional Lusor Cloud Phones (`--cloud`).
 
 pub mod backend;
 pub mod browser_bridge;
@@ -21,6 +22,7 @@ pub mod output;
 pub mod record;
 pub mod session;
 pub mod skill;
+pub mod vphone;
 pub mod walk;
 pub mod watch;
 pub mod wda;

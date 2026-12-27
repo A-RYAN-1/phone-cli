@@ -56,6 +56,8 @@ use crate::skill::{
     BUILTIN_SIBLING_DOCS, BUILTIN_SKILL_MD,
 };
 
+pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
+
 fn s(slice: &[&str]) -> Vec<String> {
     slice.iter().map(|v| (*v).to_string()).collect()
 }
@@ -91,6 +93,7 @@ impl MockBackend {
                     checked: None,
                     selected: None,
                     disabled: None,
+                    focused: None,
                 },
                 InteractElement {
                     r#ref: None,
@@ -104,6 +107,7 @@ impl MockBackend {
                     checked: None,
                     selected: None,
                     disabled: None,
+                    focused: None,
                 },
                 InteractElement {
                     r#ref: None,
@@ -117,6 +121,7 @@ impl MockBackend {
                     checked: None,
                     selected: None,
                     disabled: None,
+                    focused: None,
                 },
             ],
             ..Self::default()
@@ -784,6 +789,9 @@ fn base64_and_ios_raw_screen_json_parsing() {
 
 #[test]
 fn cdp_http_and_websocket_eval_against_local_mock() {
+    let _env_guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // 1. Mock /json/version + /json/list HTTP server
     let http_listener = TcpListener::bind("127.0.0.1:0").expect("bind http");
     let http_port = http_listener.local_addr().expect("addr").port();
@@ -878,6 +886,7 @@ fn interactive_filter_ignores_false_android_checked_selected_flags() {
         checked: Some(false),
         selected: Some(false),
         disabled: Some(false),
+        focused: None,
     };
     let button = InteractElement {
         r#ref: Some("e1".to_string()),
@@ -891,6 +900,7 @@ fn interactive_filter_ignores_false_android_checked_selected_flags() {
         checked: Some(false),
         selected: Some(false),
         disabled: Some(false),
+        focused: None,
     };
     let selected_text = InteractElement {
         r#ref: Some("e2".to_string()),
@@ -904,6 +914,7 @@ fn interactive_filter_ignores_false_android_checked_selected_flags() {
         checked: Some(false),
         selected: Some(true),
         disabled: Some(false),
+        focused: None,
     };
     assert!(!crate::output::is_element_interactive(&layout));
     assert!(crate::output::is_element_interactive(&button));
@@ -1497,6 +1508,7 @@ fn snapshot_interactive_filter_keeps_clickable_textviews_and_drops_inert_wrapper
         checked: Some(false),
         selected: Some(false),
         disabled: Some(false),
+        focused: None,
     };
     let inert_text_view = InteractElement {
         r#ref: Some("e1".to_string()),
@@ -1510,6 +1522,7 @@ fn snapshot_interactive_filter_keeps_clickable_textviews_and_drops_inert_wrapper
         checked: Some(false),
         selected: Some(false),
         disabled: Some(false),
+        focused: None,
     };
     assert!(crate::output::is_element_interactive(&ios_text_view));
     assert!(!crate::output::is_element_interactive(&inert_text_view));
@@ -1976,6 +1989,9 @@ impl TestWsClient {
 
 #[test]
 fn browser_bridge_serves_http_discovery_raw_webkit_and_fragmented_ws_frames() {
+    let _env_guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let transport = Arc::new(MockWebInspectorTransport::sample(false));
     let server = BrowserBridgeServer::bind(
         Arc::clone(&transport) as Arc<dyn WebInspectorTransport>,
@@ -2563,6 +2579,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 checked: None,
                 selected: None,
                 disabled: None,
+                focused: None,
             },
             InteractElement {
                 r#ref: Some("e1".to_string()),
@@ -2576,6 +2593,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 checked: None,
                 selected: None,
                 disabled: None,
+                focused: None,
             },
             InteractElement {
                 r#ref: Some("e2".to_string()),
@@ -2589,6 +2607,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 checked: None,
                 selected: None,
                 disabled: None,
+                focused: None,
             },
             InteractElement {
                 r#ref: Some("e3".to_string()),
@@ -2602,6 +2621,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 checked: Some(true),
                 selected: None,
                 disabled: None,
+                focused: None,
             },
             InteractElement {
                 r#ref: Some("e4".to_string()),
@@ -2615,6 +2635,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 checked: None,
                 selected: Some(true),
                 disabled: Some(true),
+                focused: None,
             },
         ],
         formatted: None,
@@ -3515,6 +3536,7 @@ fn map_record_live_polling_infers_transitions_and_flushes_atomically() {
         checked: None,
         selected: None,
         disabled: None,
+        focused: None,
     };
 
     let backend = SequenceBackend {
@@ -3633,6 +3655,7 @@ fn walk_bfs_denylist_dry_run_and_checkpoint_resume() {
                 checked: None,
                 selected: None,
                 disabled: None,
+                focused: None,
             };
             match screen {
                 ScreenId::Home => vec![
@@ -4401,6 +4424,7 @@ fn walk_replay_aborts_on_wrong_screen_wrong_app_denylist_or_switch_control() {
         checked: None,
         selected: None,
         disabled: None,
+        focused: None,
     };
 
     let root_app = "com.android.settings";
@@ -5276,6 +5300,7 @@ impl MockLiveDevice {
                 checked: None,
                 selected: None,
                 disabled: None,
+                focused: None,
             }],
             actions_log: Arc::clone(&log),
         };
@@ -6145,6 +6170,7 @@ fn make_record_screen(
         checked: None,
         selected: None,
         disabled: None,
+        focused: None,
     }];
     elements.extend(extra);
     SnapshotScreen {
@@ -6315,6 +6341,7 @@ fn record_mock_device_writes_steps_pngs_hashes_change_detection_and_unix_modes()
         checked: None,
         selected: None,
         disabled: None,
+        focused: None,
     };
     let btn_shop = InteractElement {
         r#ref: Some("e1".to_string()),
@@ -6328,6 +6355,7 @@ fn record_mock_device_writes_steps_pngs_hashes_change_detection_and_unix_modes()
         checked: None,
         selected: None,
         disabled: None,
+        focused: None,
     };
 
     let png_a = sample_png_bytes(1);
@@ -6718,6 +6746,7 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 checked: None,
                 selected: None,
                 disabled: None,
+                focused: None,
             },
             InteractElement {
                 r#ref: Some("e2".to_string()),
@@ -6731,6 +6760,7 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 checked: None,
                 selected: None,
                 disabled: None,
+                focused: None,
             },
             InteractElement {
                 r#ref: Some("e3".to_string()),
@@ -6744,6 +6774,7 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 checked: None,
                 selected: None,
                 disabled: None,
+                focused: None,
             },
             InteractElement {
                 r#ref: Some("e4".to_string()),
@@ -6757,6 +6788,7 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 checked: None,
                 selected: None,
                 disabled: None,
+                focused: None,
             },
         ],
     );
@@ -7390,6 +7422,7 @@ fn record_sanitize_redacts_quoted_password_values_and_json_keys() {
             checked: None,
             selected: None,
             disabled: None,
+            focused: None,
         }],
     );
     let mut device = MockRecordDevice::new(
@@ -7600,6 +7633,7 @@ fn record_sanitize_redacts_multiline_json_quoted_passwords() {
             checked: None,
             selected: None,
             disabled: None,
+            focused: None,
         }],
     );
     let mut device = MockRecordDevice::new(
@@ -8771,6 +8805,10 @@ fn watch_byok_loopback_vision_server_dedups_checks_auth_and_never_leaks_key() {
 
     type RecordedByokRequests = Arc<Mutex<Vec<(Vec<String>, Value)>>>;
 
+    let _env_guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
     let tmp = tempfile::tempdir().expect("tempdir");
     let rec = tmp.path().join("rec");
     // 3 frames, 2 unique PNGs (tags 10, 10, 20) -> BYOK server must receive exactly 2 POSTs.
@@ -9013,6 +9051,10 @@ fn watch_out_protects_unsampled_manifest_frames_and_optional_artifacts() {
 fn watch_byok_error_redacts_api_key_crossing_200_char_boundary() {
     use crate::cli::WatchOcrMode;
     use crate::watch::{execute_watch, extract_safe_http_error};
+
+    let _env_guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let key = ["prefixpart", "middlepart", "suffixpart", "987654"].join("-");
     let raw_body = format!("{} {}", "x".repeat(190), key);
@@ -9925,6 +9967,8 @@ fn wda_simulators_doctor_hints_and_devices_merge() {
     let mut devices = vec![UnifiedDevice {
         id: "SIM-2".to_string(),
         platform: "ios",
+        form_factor: None,
+        device_os: None,
         state: "device".to_string(),
         transport: Some("wda".to_string()),
         name: None,
@@ -9999,11 +10043,34 @@ fn wda_port_lock_serializes_same_port_and_refuses_symlinks() {
         assert_eq!(sym_err.code, "unsafe_path");
     }
 
-    // Releasing lock 8100 allows a subsequent acquire.
+    // Releasing lock 8100 keeps the lockfile on disk and allows a subsequent acquire.
+    // On Linux, a concurrent test's fork() can briefly retain an O_CLOEXEC descriptor until execve(),
+    // so poll briefly when reacquiring right after drop.
+    let acquire_after_drop = |port: u16| -> WdaPortLock {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        loop {
+            match WdaPortLock::acquire(&wda_dir, port) {
+                Ok(guard) => return guard,
+                Err(err) if err.code == "port_busy" && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(err) => panic!("reacquire port {port} after drop failed: {err:?}"),
+            }
+        }
+    };
     drop(lock_8100);
-    assert!(!wda_port_lock_path(&wda_dir, 8100).exists());
-    let reacquired = WdaPortLock::acquire(&wda_dir, 8100).expect("reacquire after drop");
+    assert!(wda_port_lock_path(&wda_dir, 8100).exists());
+    let reacquired = acquire_after_drop(8100);
     drop(reacquired);
+
+    // Pre-existing empty or truncated lockfiles are acquirable cleanly without stale-unlink races.
+    let empty_lock_path = wda_port_lock_path(&wda_dir, 8123);
+    std::fs::write(&empty_lock_path, b"").expect("write empty lockfile");
+    let acquired_empty = WdaPortLock::acquire(&wda_dir, 8123).expect("acquire over empty lockfile");
+    drop(acquired_empty);
+    std::fs::write(&empty_lock_path, b"{\"pid\":").expect("write truncated lockfile");
+    let acquired_truncated = acquire_after_drop(8123);
+    drop(acquired_truncated);
 
     // Concurrent racers on the same port produce exactly one winner and all others port_busy.
     let barrier = Arc::new(Barrier::new(4));
@@ -10900,6 +10967,8 @@ fn ios_summary_enrichment_compact_formatting_and_smart_default_selection() {
     let mut ready_android = UnifiedDevice {
         id: "emulator-5554".to_string(),
         platform: "android",
+        form_factor: None,
+        device_os: None,
         state: "device".to_string(),
         transport: Some("emulator".to_string()),
         name: Some("Pixel 9".to_string()),
@@ -10975,6 +11044,7 @@ fn snapshot_screenshot_attachment_png_dimensions_and_mcp_image_content() {
             checked: None,
             selected: None,
             disabled: None,
+            focused: None,
         }],
         formatted: None,
     };
@@ -11418,15 +11488,3210 @@ fn device_registry_lock_serializes_concurrent_updates() {
     );
 
     let lock_path = tmp.path().join("devices.json.lock");
-    assert!(!lock_path.exists(), "lockfile cleaned up on drop");
+    assert!(lock_path.exists(), "lockfile retained on disk after drop");
+
+    // Pre-existing empty/truncated lockfile is acquirable cleanly.
+    std::fs::write(&lock_path, b"").expect("write empty registry lockfile");
+    let held = crate::device_aliases::DeviceRegistryLock::acquire(&store_path)
+        .expect("acquire over empty lockfile");
+
+    // Contention while held fails with busy after bounded timeout.
+    let busy_err = crate::device_aliases::DeviceRegistryLock::acquire_with_timeout(
+        &store_path,
+        std::time::Duration::from_millis(40),
+    )
+    .expect_err("contended registry lock must fail with busy");
+    assert_eq!(busy_err.code, "busy");
+
+    // Clean re-acquire after drop succeeds and retains the lockfile.
+    drop(held);
+    assert!(lock_path.exists(), "lockfile not unlinked on drop");
+    let reacquired =
+        crate::device_aliases::DeviceRegistryLock::acquire(&store_path).expect("reacquire lock");
+    drop(reacquired);
 
     #[cfg(unix)]
     {
-        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let lock_mode = std::fs::metadata(&lock_path)
+            .expect("lock meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(lock_mode, 0o600);
+
+        let sym_dir = tmp.path().join("sym-registry");
+        std::fs::create_dir_all(&sym_dir).expect("create sym dir");
+        let sym_store = sym_dir.join("devices.json");
+        let sym_lock = sym_dir.join("devices.json.lock");
         let decoy = tmp.path().join("decoy");
         std::fs::write(&decoy, b"keep").expect("write decoy");
-        symlink(&decoy, &lock_path).expect("symlink lock");
-        let err = update_device_registry(&store_path, |_| Ok(((), false))).unwrap_err();
+        symlink(&decoy, &sym_lock).expect("symlink lock");
+        let err = update_device_registry(&sym_store, |_| Ok(((), false))).unwrap_err();
         assert_eq!(err.code, "unsafe_path");
     }
+}
+
+#[test]
+fn vphone_cli_and_mcp_parsing_and_url_validation() {
+    use crate::vphone::{is_valid_machine_name, validate_vphone_http_url};
+
+    assert!(is_valid_machine_name("ios27"));
+    assert!(is_valid_machine_name("tv-4k_lab"));
+    assert!(!is_valid_machine_name(""));
+    assert!(!is_valid_machine_name("."));
+    assert!(!is_valid_machine_name(".."));
+    assert!(!is_valid_machine_name(".hidden"));
+    assert!(!is_valid_machine_name("a/b"));
+    assert!(!is_valid_machine_name("a\\b"));
+    assert!(!is_valid_machine_name("bad\nname"));
+
+    assert_eq!(
+        validate_vphone_http_url("http://127.0.0.1:8080/").expect("loopback ip"),
+        "http://127.0.0.1:8080"
+    );
+    assert_eq!(
+        validate_vphone_http_url("http://localhost:8080/v1/rpc").expect("localhost rpc suffix"),
+        "http://localhost:8080"
+    );
+    assert_eq!(
+        validate_vphone_http_url("http://[::1]:9090").expect("ipv6 loopback"),
+        "http://[::1]:9090"
+    );
+    for bad in [
+        "",
+        "http://192.168.1.50:8080",
+        "http://evil.example:8080",
+        "https://127.0.0.1:8080",
+        "http://user:pass@127.0.0.1:8080",
+        "http://127.0.0.1:8080?x=1",
+        "http://127.0.0.1:8080#frag",
+    ] {
+        assert!(
+            validate_vphone_http_url(bad).is_err(),
+            "non-loopback or invalid vphone URL must be rejected: {bad}"
+        );
+    }
+
+    let parsed = parse_args(&s(&[
+        "--vphone-url",
+        "http://127.0.0.1:8080",
+        "devices",
+        "--json",
+    ]))
+    .expect("parse --vphone-url");
+    assert_eq!(
+        parsed.global.vphone_url.as_deref(),
+        Some("http://127.0.0.1:8080")
+    );
+
+    let parsed_sock = parse_args(&s(&["--vphone-sock=/tmp/vphone.sock", "snapshot"]))
+        .expect("parse --vphone-sock=");
+    assert_eq!(
+        parsed_sock.global.vphone_sock.as_deref(),
+        Some("/tmp/vphone.sock")
+    );
+
+    // Mutually exclusive flag combinations fail cleanly with exit-2 bad_request.
+    let conflict1 = parse_args(&s(&[
+        "--vphone-sock",
+        "/tmp/a.sock",
+        "--vphone-url",
+        "http://127.0.0.1:8080",
+        "devices",
+    ]))
+    .expect_err("cannot combine --vphone-sock and --vphone-url");
+    assert_eq!(conflict1.exit_code, crate::output::EXIT_BAD_REQUEST);
+
+    let conflict2 = parse_args(&s(&[
+        "--wda-url",
+        "http://127.0.0.1:8100",
+        "--vphone-url",
+        "http://127.0.0.1:8080",
+        "devices",
+    ]))
+    .expect_err("cannot combine --wda-url and --vphone-url");
+    assert_eq!(conflict2.exit_code, crate::output::EXIT_BAD_REQUEST);
+
+    // Non-loopback --vphone-url rejected during dispatch.
+    let bad_global = parse_args(&s(&["--vphone-url", "http://evil.example:8080", "devices"]))
+        .expect("parsed bad url");
+    let err = crate::dispatch_command(&bad_global.global, &bad_global.command)
+        .expect_err("dispatch must reject non-loopback vphone url");
+    assert_eq!(err.exit_code, crate::output::EXIT_BAD_REQUEST);
+
+    // MCP parses vphoneSock and vphoneUrl and rejects conflicting combinations.
+    let (mcp_global, _) = crate::mcp::parse_mcp_tool_call(
+        "phone_devices",
+        &json!({ "vphoneUrl": "http://127.0.0.1:8080" }),
+        &GlobalOptions::default(),
+    )
+    .expect("mcp vphoneUrl");
+    assert_eq!(
+        mcp_global.vphone_url.as_deref(),
+        Some("http://127.0.0.1:8080")
+    );
+    let mcp_conflict = crate::mcp::parse_mcp_tool_call(
+        "phone_devices",
+        &json!({
+            "vphoneSock": "/tmp/a.sock",
+            "vphoneUrl": "http://127.0.0.1:8080"
+        }),
+        &GlobalOptions::default(),
+    )
+    .expect_err("mcp conflict");
+    assert_eq!(mcp_conflict.exit_code, crate::output::EXIT_BAD_REQUEST);
+}
+
+#[cfg(unix)]
+fn minimal_valid_png_bytes() -> Vec<u8> {
+    vec![
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, b'I', b'D', b'A', b'T', 0x08, 0xd7, 0x63, 0xf8,
+        0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00,
+        0x00, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+    ]
+}
+
+#[cfg(unix)]
+struct MockVphoneUnixServer {
+    sock_path: std::path::PathBuf,
+    recorded: Arc<Mutex<Vec<Value>>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+#[cfg(unix)]
+impl MockVphoneUnixServer {
+    #[allow(clippy::too_many_lines)]
+    fn start(
+        sock_path: std::path::PathBuf,
+        udid: Option<&'static str>,
+        springboard_refusal: bool,
+        screenshot_fallback: bool,
+        omit_device_info: bool,
+    ) -> Self {
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        if let Some(parent) = sock_path.parent() {
+            std::fs::create_dir_all(parent).expect("create sock parent");
+        }
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).expect("bind mock vphone.sock");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking unix listener");
+
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let recorded_bg = Arc::clone(&recorded);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let tiny_png_b64 = crate::output::encode_base64(&minimal_valid_png_bytes());
+
+        let handle = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                        let Ok(cloned) = stream.try_clone() else {
+                            continue;
+                        };
+                        let mut reader = BufReader::new(cloned);
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            continue;
+                        }
+                        let req: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
+                        recorded_bg.lock().expect("lock log").push(req.clone());
+
+                        let resp = match req.get("t").and_then(Value::as_str) {
+                            Some("ping") => json!({ "ok": true, "pong": true }),
+                            Some("screenshot") => {
+                                if let Some(path) = req.get("path").and_then(Value::as_str) {
+                                    let _ = std::fs::write(path, minimal_valid_png_bytes());
+                                    json!({ "ok": true, "path": path })
+                                } else {
+                                    json!({ "ok": false, "error": "missing path" })
+                                }
+                            }
+                            Some("rpc") => {
+                                let method =
+                                    req.get("method").and_then(Value::as_str).unwrap_or("");
+                                match method {
+                                    "device.info" => {
+                                        if omit_device_info {
+                                            json!({ "ok": false, "error": "device.info unsupported" })
+                                        } else {
+                                            let mut info = serde_json::Map::new();
+                                            info.insert(
+                                                "name".to_string(),
+                                                json!("Lab Virtual iPhone"),
+                                            );
+                                            info.insert("model".to_string(), json!("iPhone17,1"));
+                                            info.insert("device_type".to_string(), json!("iPhone"));
+                                            info.insert("os_version".to_string(), json!("27.2"));
+                                            if let Some(u) = udid {
+                                                info.insert("udid".to_string(), json!(u));
+                                            }
+                                            json!({ "ok": true, "result": Value::Object(info) })
+                                        }
+                                    }
+                                    "udid.get" => json!({
+                                        "ok": true,
+                                        "result": { "udid": udid.unwrap_or("00008110-FALLBACK0001") }
+                                    }),
+                                    "device.screen" => json!({
+                                        "ok": true,
+                                        "result": { "width": 393, "height": 852, "scale": 3 }
+                                    }),
+                                    "apps.foreground" => json!({
+                                        "ok": true,
+                                        "result": { "bundle_id": "com.apple.Preferences" }
+                                    }),
+                                    "ui.tree" => {
+                                        if springboard_refusal {
+                                            json!({
+                                                "ok": false,
+                                                "error": "frontmost app could not be verified on SpringBoard"
+                                            })
+                                        } else {
+                                            json!({
+                                                "ok": true,
+                                                "result": {
+                                                    "elements": [
+                                                        {
+                                                            "role": "button",
+                                                            "traits": ["button"],
+                                                            "frame": { "x": 16, "y": 100, "width": 360, "height": 44 },
+                                                            "identifier": "wifi-row",
+                                                            "label": "Wi-Fi",
+                                                            "value": "Off",
+                                                            "enabled": true,
+                                                            "visible": true,
+                                                            "clickable": true
+                                                        },
+                                                        {
+                                                            "role": "text_field",
+                                                            "traits": [],
+                                                            "frame": { "x": 16, "y": 160, "width": 360, "height": 40 },
+                                                            "identifier": "search-input",
+                                                            "label": "Search",
+                                                            "value": "",
+                                                            "enabled": true,
+                                                            "visible": true,
+                                                            "clickable": true
+                                                        },
+                                                        {
+                                                            "role": "static_text",
+                                                            "traits": [],
+                                                            "frame": { "x": 16, "y": 220, "width": 100, "height": 20 },
+                                                            "label": "Hidden",
+                                                            "enabled": true,
+                                                            "visible": false,
+                                                            "clickable": false
+                                                        }
+                                                    ]
+                                                }
+                                            })
+                                        }
+                                    }
+                                    "screen.screenshot" => {
+                                        if screenshot_fallback {
+                                            json!({ "ok": false, "error": "rpc screenshot disabled" })
+                                        } else {
+                                            json!({ "ok": true, "result": { "png": tiny_png_b64 } })
+                                        }
+                                    }
+                                    "input.tap" | "input.long_press" | "input.swipe"
+                                    | "input.type" | "input.button" | "input.key" | "input.hid"
+                                    | "apps.open_url" | "apps.launch" | "apps.terminate" => {
+                                        json!({ "ok": true, "result": {} })
+                                    }
+                                    other => json!({
+                                        "ok": false,
+                                        "error": format!("unknown rpc method: {other}")
+                                    }),
+                                }
+                            }
+                            _ => json!({ "ok": false, "error": "invalid request type" }),
+                        };
+
+                        let encoded = serde_json::to_string(&resp).expect("encode mock resp");
+                        let _ = stream.write_all(encoded.as_bytes());
+                        let _ = stream.write_all(b"\n");
+                        let _ = stream.flush();
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            sock_path,
+            recorded,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn recorded_requests(&self) -> Vec<Value> {
+        self.recorded.lock().expect("lock recorded").clone()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for MockVphoneUnixServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        let _ = std::fs::remove_file(&self.sock_path);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[allow(clippy::too_many_lines)]
+fn vphone_unix_socket_discovery_actions_screenshot_and_springboard_refusal() {
+    use std::os::unix::fs::symlink;
+    use std::os::unix::net::UnixListener;
+
+    use crate::backend::{
+        execute_engine_open, execute_engine_press, execute_engine_snapshot, execute_engine_swipe,
+        execute_engine_tap, execute_engine_type, UnifiedDevice,
+    };
+    use crate::vphone::{discover_vphone_devices_in_dirs, VphoneBackend, VphoneEndpoint};
+    use lusor_drivers::interact::{InteractEngine, Point, Target};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let machines_dir = tmp.path().join("machines");
+    std::fs::create_dir_all(&machines_dir).expect("create machines dir");
+
+    // 1. Live VM socket inside machines/ios27/vphone.sock
+    let live_sock = machines_dir.join("ios27").join("vphone.sock");
+    let server = MockVphoneUnixServer::start(
+        live_sock.clone(),
+        Some("00008110-0011223344556677"),
+        false,
+        false,
+        false,
+    );
+
+    // 2. Symlinked VM socket inside machines/linked-vm/vphone.sock -> external real socket
+    let external_sock = tmp.path().join("launchpad-real.sock");
+    let fallback_server = MockVphoneUnixServer::start(
+        external_sock.clone(),
+        Some("00008110-0099887766554433"),
+        false,
+        true,
+        true,
+    );
+    let linked_dir = machines_dir.join("linked-vm");
+    std::fs::create_dir_all(&linked_dir).expect("create linked dir");
+    symlink(&external_sock, linked_dir.join("vphone.sock")).expect("symlink vphone.sock");
+
+    // 3. Stale/dead socket (bound then listener dropped while socket file remains)
+    let stale_sock = machines_dir.join("stale-vm").join("vphone.sock");
+    std::fs::create_dir_all(stale_sock.parent().expect("stale parent")).expect("stale dir");
+    {
+        let _dead_listener = UnixListener::bind(&stale_sock).expect("bind stale sock");
+    }
+
+    // 4. Invalid/hidden machine name and regular file (both must be skipped cleanly)
+    let hidden_sock = machines_dir.join(".hidden").join("vphone.sock");
+    let _hidden_srv = MockVphoneUnixServer::start(hidden_sock, None, false, false, false);
+    let file_dir = machines_dir.join("not-a-sock");
+    std::fs::create_dir_all(&file_dir).expect("not-a-sock dir");
+    std::fs::write(file_dir.join("vphone.sock"), b"plain file").expect("write decoy");
+
+    // Discover from machines_dir: live + symlinked discovered, stale/hidden/regular skipped.
+    let discovered = discover_vphone_devices_in_dirs(std::slice::from_ref(&machines_dir));
+    assert_eq!(
+        discovered.len(),
+        2,
+        "expected 2 live vphone guests: {discovered:?}"
+    );
+
+    let ios27 = discovered
+        .iter()
+        .find(|d| d.vm_name.as_deref() == Some("ios27"))
+        .expect("ios27 discovered");
+    assert_eq!(ios27.id, "vphone:ios27");
+    assert_eq!(ios27.udid.as_deref(), Some("00008110-0011223344556677"));
+    assert_eq!(ios27.name.as_deref(), Some("Lab Virtual iPhone"));
+    assert_eq!(ios27.model.as_deref(), Some("iPhone17,1"));
+    assert_eq!(ios27.ios_version.as_deref(), Some("27.2"));
+    assert!(ios27.matches_query("ios27"));
+    assert!(ios27.matches_query("vphone:ios27"));
+    assert!(ios27.matches_query("00008110-0011223344556677"));
+    assert!(ios27.matches_query("000081100011223344556677"));
+
+    let unified = UnifiedDevice::from_vphone(ios27.clone());
+    assert_eq!(unified.driver, "vphone");
+    assert_eq!(unified.transport.as_deref(), Some("vphone"));
+    assert!(unified.ready);
+
+    // Symlinked VM fell back to udid.get when device.info failed.
+    let linked = discovered
+        .iter()
+        .find(|d| d.vm_name.as_deref() == Some("linked-vm"))
+        .expect("linked-vm discovered");
+    assert_eq!(linked.udid.as_deref(), Some("00008110-0099887766554433"));
+
+    // Drive full InteractEngine lifecycle over the live Unix socket.
+    let mut engine = InteractEngine::new(VphoneBackend::new(
+        ios27.id.clone(),
+        VphoneEndpoint::UnixSocket(live_sock.clone()),
+    ));
+    let snap = execute_engine_snapshot(&mut engine, false).expect("snapshot");
+    assert_eq!(snap.json["seq"], 1);
+    assert_eq!(snap.json["app"], "com.apple.Preferences");
+    let elements = snap.json["elements"].as_array().expect("elements");
+    assert_eq!(
+        elements.len(),
+        2,
+        "invisible element should be filtered out"
+    );
+    assert_eq!(elements[0]["ref"], "e0");
+    assert_eq!(elements[0]["text"], "Wi-Fi");
+    assert_eq!(elements[1]["ref"], "e1");
+    assert_eq!(elements[1]["text"], "Search");
+
+    // Tap e0 with --seq 1 hits box center (16 + 180 = 196, 100 + 22 = 122).
+    let tap_out = execute_engine_tap(
+        &mut engine,
+        &TapSpec {
+            target: Target::Ref {
+                r#ref: "e0".to_string(),
+                seq: Some(1),
+            },
+        },
+    )
+    .expect("tap e0");
+    assert_eq!(tap_out.json["x"], 196);
+    assert_eq!(tap_out.json["y"], 122);
+
+    // Reusing stale --seq 1 after tap triggers stale_ref carrying fresh screen seq=2.
+    let stale_err = execute_engine_tap(
+        &mut engine,
+        &TapSpec {
+            target: Target::Ref {
+                r#ref: "e0".to_string(),
+                seq: Some(1),
+            },
+        },
+    )
+    .expect_err("stale seq must fail");
+    assert_eq!(stale_err.code, "stale_ref");
+    assert!(stale_err.screen.is_some());
+
+    // Long press, fill (tap + clear + type + submit), direct type, press, swipe, open URL/app, terminate.
+    engine
+        .backend_mut()
+        .long_press(Point { x: 100, y: 200 }, 1.2)
+        .expect("long_press");
+    let _ = execute_engine_snapshot(&mut engine, false).expect("fresh snapshot for fill");
+    let fill_seq = engine.seq();
+    execute_engine_type(
+        &mut engine,
+        &TypeSpec {
+            text: "hello vphone".to_string(),
+            target: Some(Target::Ref {
+                r#ref: "e1".to_string(),
+                seq: Some(fill_seq),
+            }),
+            clear: true,
+            submit: true,
+        },
+    )
+    .expect("fill e1");
+    execute_engine_type(
+        &mut engine,
+        &TypeSpec {
+            text: "direct text".to_string(),
+            target: None,
+            clear: false,
+            submit: false,
+        },
+    )
+    .expect("direct type");
+    execute_engine_press(&mut engine, "home").expect("press home");
+    execute_engine_press(&mut engine, "volume-up").expect("press volume-up");
+    execute_engine_press(&mut engine, "escape").expect("press escape");
+    execute_engine_press(&mut engine, "dpad_center").expect("press dpad_center");
+    execute_engine_press(&mut engine, "menu").expect("press menu");
+    execute_engine_press(&mut engine, "play_pause").expect("press play_pause");
+    execute_engine_press(&mut engine, "stem_1").expect("press stem_1");
+    execute_engine_swipe(
+        &mut engine,
+        &SwipeSpec::Coords {
+            start: Point { x: 200, y: 700 },
+            end: Point { x: 200, y: 200 },
+            duration_ms: 400,
+        },
+    )
+    .expect("swipe");
+    execute_engine_open(&mut engine, "https://example.com").expect("open url");
+    execute_engine_open(&mut engine, "settings").expect("open app alias");
+    engine
+        .backend_mut()
+        .terminate_app("com.apple.Preferences")
+        .expect("terminate app");
+
+    // Screenshot via RPC base64 PNG.
+    let png = engine
+        .backend_mut()
+        .screenshot()
+        .expect("rpc png screenshot");
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+
+    // Verify all expected RPC methods landed on the mock socket server.
+    let log = server.recorded_requests();
+    let methods: Vec<&str> = log
+        .iter()
+        .filter_map(|r| r.get("method").and_then(Value::as_str))
+        .collect();
+    for expected in [
+        "device.info",
+        "device.screen",
+        "apps.foreground",
+        "ui.tree",
+        "input.tap",
+        "input.long_press",
+        "input.type",
+        "input.button",
+        "input.key",
+        "input.hid",
+        "input.swipe",
+        "apps.open_url",
+        "apps.launch",
+        "apps.terminate",
+        "screen.screenshot",
+    ] {
+        assert!(
+            methods.contains(&expected),
+            "expected RPC method {expected} in recorded calls: {methods:?}"
+        );
+    }
+
+    // Verify screenshot fallback path ({"t":"screenshot","path":<temp>}) when screen.screenshot fails.
+    let mut fb_backend = VphoneBackend::new(
+        linked.id.clone(),
+        VphoneEndpoint::UnixSocket(external_sock.clone()),
+    );
+    let fb_png = fb_backend
+        .screenshot()
+        .expect("unix socket temp-png fallback screenshot");
+    assert_eq!(&fb_png[..8], b"\x89PNG\r\n\x1a\n");
+    let fb_log = fallback_server.recorded_requests();
+    let fb_shot_req = fb_log
+        .iter()
+        .find(|r| r.get("t").and_then(Value::as_str) == Some("screenshot"))
+        .expect("fallback screenshot request recorded");
+    let temp_shot_path = fb_shot_req["path"].as_str().expect("temp shot path");
+    assert!(
+        !std::path::Path::new(temp_shot_path).exists(),
+        "temporary screenshot file must be cleaned up after reading"
+    );
+
+    // Verify SpringBoard / Home Screen refusal returns empty elements with valid screen bounds.
+    let sb_sock = tmp.path().join("springboard.sock");
+    let _sb_srv = MockVphoneUnixServer::start(sb_sock.clone(), None, true, false, false);
+    let mut sb_engine = InteractEngine::new(VphoneBackend::new(
+        "vphone:sb",
+        VphoneEndpoint::UnixSocket(sb_sock),
+    ));
+    let sb_snap = execute_engine_snapshot(&mut sb_engine, false)
+        .expect("SpringBoard refusal must not crash snapshot");
+    assert_eq!(sb_snap.json["elements"].as_array().expect("arr").len(), 0);
+    assert_eq!(sb_snap.json["screen"]["width"], 393);
+    assert_eq!(sb_snap.json["screen"]["height"], 852);
+
+    // End-to-end CLI dispatch via --vphone-sock for devices, doctor ios, snapshot, and screenshot.
+    let sock_str = live_sock.to_string_lossy().into_owned();
+    let parsed_dev =
+        parse_args(&s(&["--vphone-sock", &sock_str, "devices", "--json"])).expect("parse devices");
+    let dev_out =
+        crate::dispatch_command(&parsed_dev.global, &parsed_dev.command).expect("dispatch devices");
+    assert_eq!(dev_out.json["devices"][0]["driver"], "vphone");
+    assert_eq!(dev_out.json["devices"][0]["transport"], "vphone");
+
+    let parsed_doc =
+        parse_args(&s(&["--vphone-sock", &sock_str, "doctor", "ios", "--json"])).expect("doctor");
+    let doc_out = crate::dispatch_command(&parsed_doc.global, &parsed_doc.command)
+        .expect("dispatch doctor ios");
+    assert_eq!(doc_out.json["ok"], true);
+    assert_eq!(doc_out.json["ready"]["ios"], true);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn vphone_loopback_http_rpc_with_bearer_auth() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use crate::vphone::{probe_vphone_endpoint, VphoneBackend, VphoneEndpoint};
+    use lusor_drivers::interact::{InteractEngine, Target};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock vphone http");
+    let port = listener.local_addr().expect("addr").port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let saw_auth = Arc::new(Mutex::new(Vec::<String>::new()));
+    let saw_auth_bg = Arc::clone(&saw_auth);
+    listener.set_nonblocking(true).expect("nonblocking");
+
+    let handle = thread::spawn(move || {
+        while !stop_bg.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let (_, headers, body_bytes) = read_loopback_http_request(&mut stream);
+                    let mut auth_header = String::new();
+                    for line in &headers {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("authorization") {
+                                auth_header = v.trim().to_string();
+                            }
+                        }
+                    }
+                    saw_auth_bg
+                        .lock()
+                        .expect("auth lock")
+                        .push(auth_header.clone());
+
+                    let req_json: Value =
+                        serde_json::from_slice(&body_bytes).unwrap_or(Value::Null);
+                    let method = req_json.get("method").and_then(Value::as_str).unwrap_or("");
+                    let (status, resp_body) = if auth_header == "Bearer secret-loopback-token" {
+                        match method {
+                            "device.info" => (
+                                "200 OK",
+                                json!({
+                                    "ok": true,
+                                    "result": {
+                                        "name": "HTTP Virtual iPad",
+                                        "udid": "00008110-HTTP00000001",
+                                        "model": "iPad16,3",
+                                        "os_version": "27.1"
+                                    }
+                                }),
+                            ),
+                            "device.screen" => (
+                                "200 OK",
+                                json!({ "ok": true, "result": { "width": 820, "height": 1180 } }),
+                            ),
+                            "apps.foreground" => (
+                                "200 OK",
+                                json!({ "ok": true, "result": { "bundle_id": "com.apple.mobilesafari" } }),
+                            ),
+                            "ui.tree" => (
+                                "200 OK",
+                                json!({
+                                    "ok": true,
+                                    "result": {
+                                        "elements": [
+                                            {
+                                                "role": "button",
+                                                "frame": { "x": 10, "y": 20, "width": 100, "height": 40 },
+                                                "label": "Go",
+                                                "enabled": true,
+                                                "visible": true,
+                                                "clickable": true
+                                            }
+                                        ]
+                                    }
+                                }),
+                            ),
+                            "input.tap" => ("200 OK", json!({ "ok": true, "result": {} })),
+                            _ => (
+                                "400 Bad Request",
+                                json!({ "ok": false, "error": "bad method" }),
+                            ),
+                        }
+                    } else {
+                        (
+                            "401 Unauthorized",
+                            json!({ "ok": false, "error": "unauthorized" }),
+                        )
+                    };
+                    let encoded = serde_json::to_string(&resp_body).expect("encode");
+                    let http = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{encoded}",
+                        encoded.len()
+                    );
+                    let _ = stream.write_all(http.as_bytes());
+                    let _ = stream.flush();
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let endpoint = VphoneEndpoint::Http {
+        base_url: format!("http://127.0.0.1:{port}"),
+        token: Some("secret-loopback-token".to_string()),
+    };
+    let info = probe_vphone_endpoint(&endpoint, None).expect("probe http vphone");
+    assert_eq!(info.transport(), "vphone-http");
+    assert_eq!(info.name.as_deref(), Some("HTTP Virtual iPad"));
+    assert_eq!(info.udid.as_deref(), Some("00008110-HTTP00000001"));
+
+    let mut engine = InteractEngine::new(VphoneBackend::new(info.id, endpoint));
+    let screen = engine.state().expect("http state");
+    assert_eq!(screen.seq, 1);
+    assert_eq!(screen.elements.len(), 1);
+    assert_eq!(screen.elements[0].r#ref.as_deref(), Some("e0"));
+    engine
+        .tap(&Target::Ref {
+            r#ref: "e0".to_string(),
+            seq: Some(1),
+        })
+        .expect("http tap");
+
+    let auths = saw_auth.lock().expect("auths");
+    assert!(auths.iter().all(|h| h == "Bearer secret-loopback-token"));
+    drop(auths);
+
+    stop.store(true, Ordering::Release);
+    handle.join().expect("join http mock");
+}
+
+#[test]
+fn live_and_browser_bridge_reject_unexpected_origin_on_root_and_discovery_endpoints() {
+    use crate::live::{LiveServer, LiveServerConfig};
+
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let server = LiveServer::bind(
+        MockLiveDevice::sample_android(Arc::clone(&log)),
+        LiveServerConfig {
+            port: None,
+            interval_ms: 500,
+            read_only: false,
+        },
+    )
+    .expect("bind live server");
+    let port = server.info().port;
+    let shutdown = server.shutdown_handle();
+    let handle = thread::spawn(move || server.serve());
+
+    // GET / must reject cross-origin, wrong-port, null, and duplicate Origin headers with 403.
+    for bad_origin in [
+        "https://evil.example".to_string(),
+        "http://evil.example".to_string(),
+        "null".to_string(),
+        format!("https://127.0.0.1:{port}"),
+        format!(
+            "http://127.0.0.1:{}",
+            if port == u16::MAX { port - 1 } else { port + 1 }
+        ),
+    ] {
+        let (st, _, raw) = send_raw_http(
+            port,
+            &format!(
+                "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {bad_origin}\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        assert_eq!(st, 403, "GET / must reject Origin: {bad_origin}");
+        let v: Value = serde_json::from_slice(&raw).expect("json");
+        assert_eq!(v["code"], "forbidden_origin");
+    }
+
+    // Duplicate Origin headers on GET / must also return 403 forbidden_origin.
+    let (st, _, raw) = send_raw_http(
+        port,
+        &format!(
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(st, 403);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&raw).expect("json")["code"],
+        "forbidden_origin"
+    );
+
+    // Valid loopback Origins and omitted Origin succeed on GET /.
+    for ok_origin in [
+        None,
+        Some(format!("http://127.0.0.1:{port}")),
+        Some(format!("http://localhost:{port}")),
+        Some(format!("http://LOCALHOST:{port}")),
+        Some(format!("http://[::1]:{port}")),
+    ] {
+        let origin_line = ok_origin
+            .as_deref()
+            .map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
+        let (st, _, _) = send_raw_http(
+            port,
+            &format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{origin_line}Connection: close\r\n\r\n"),
+        );
+        assert_eq!(
+            st, 200,
+            "GET / should allow valid loopback Origin {ok_origin:?}"
+        );
+    }
+
+    shutdown.stop();
+    handle.join().expect("join live server");
+
+    // Browser bridge HTTP discovery endpoints (/json/version, /json/list, /json) must also reject bad Origin.
+    let transport = Arc::new(MockWebInspectorTransport::sample(true));
+    let bridge = BrowserBridgeServer::bind(
+        Arc::clone(&transport) as Arc<dyn WebInspectorTransport>,
+        BrowserBridgeConfig {
+            port: None,
+            default_tab: None,
+            cdp_compat: true,
+        },
+    )
+    .expect("bind browser bridge");
+    let bport = bridge.info().port;
+    let bstop = bridge.shutdown_handle();
+    let bhandle = thread::spawn(move || bridge.serve());
+
+    for path in ["/json/version", "/json/list", "/json"] {
+        let (status, body) = send_raw_http_request(
+            bport,
+            &format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{bport}\r\nOrigin: https://evil.example\r\n\r\n"
+            ),
+        );
+        assert!(
+            status.contains("403"),
+            "expected 403 for bad Origin on {path}, got: {status}"
+        );
+        assert!(body.contains("forbidden_origin"), "unexpected body: {body}");
+    }
+
+    bstop.stop();
+    bhandle.join().expect("join browser bridge");
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn multi_device_form_factor_json_compact_markdown_and_vphone_classification() {
+    use crate::backend::{
+        format_devices_compact, format_devices_markdown, merge_simulator_devices, UnifiedDevice,
+    };
+    use crate::vphone::{VphoneDeviceInfo, VphoneEndpoint};
+    use crate::wda::SimulatorDevice;
+    use lusor_drivers::adb::{AdbConnection, AdbDevice, AdbDeviceState, DeviceOs, FormFactor};
+
+    let android_tv = UnifiedDevice::from_adb(AdbDevice {
+        serial: "192.168.1.50:5555".to_string(),
+        state: AdbDeviceState::Device,
+        connection: AdbConnection::Wifi,
+        model: Some("SHIELD_Android_TV".to_string()),
+        product: None,
+        device: None,
+        transport_id: Some("1".to_string()),
+        form_factor: Some(FormFactor::Tv),
+        device_os: Some(DeviceOs::AndroidTv),
+    });
+    let fire_tv = UnifiedDevice::from_adb(AdbDevice {
+        serial: "192.168.1.51:5555".to_string(),
+        state: AdbDeviceState::Device,
+        connection: AdbConnection::Wifi,
+        model: Some("AFTMM".to_string()),
+        product: None,
+        device: None,
+        transport_id: Some("2".to_string()),
+        form_factor: Some(FormFactor::Tv),
+        device_os: Some(DeviceOs::FireTv),
+    });
+    let wear_os = UnifiedDevice::from_adb(AdbDevice {
+        serial: "watch-01".to_string(),
+        state: AdbDeviceState::Device,
+        connection: AdbConnection::Usb,
+        model: Some("Pixel_Watch_3".to_string()),
+        product: None,
+        device: None,
+        transport_id: Some("3".to_string()),
+        form_factor: Some(FormFactor::Watch),
+        device_os: Some(DeviceOs::WearOs),
+    });
+    let unprobed_android = UnifiedDevice::from_adb(AdbDevice {
+        serial: "unauth-01".to_string(),
+        state: AdbDeviceState::Unauthorized,
+        connection: AdbConnection::Usb,
+        model: None,
+        product: None,
+        device: None,
+        transport_id: None,
+        form_factor: None,
+        device_os: None,
+    });
+
+    let vphone_cases = [
+        (
+            "tv4k",
+            "AppleTV18,1",
+            "27.2",
+            FormFactor::Tv,
+            DeviceOs::TvOs,
+        ),
+        (
+            "watch",
+            "Watch7,18",
+            "27.2",
+            FormFactor::Watch,
+            DeviceOs::WatchOs,
+        ),
+        (
+            "ipad",
+            "iPad16,3",
+            "27.0.1",
+            FormFactor::Tablet,
+            DeviceOs::IpadOs,
+        ),
+        (
+            "vision",
+            "RealityDevice14,1",
+            "27.2.1",
+            FormFactor::Vision,
+            DeviceOs::VisionOs,
+        ),
+        (
+            "duo",
+            "iPhone19,4",
+            "27.2",
+            FormFactor::Foldable,
+            DeviceOs::Ios,
+        ),
+    ];
+
+    let mut all_devices = vec![android_tv, fire_tv, wear_os, unprobed_android];
+    for (vm, model, ver, want_ff, want_os) in vphone_cases {
+        let dev = UnifiedDevice::from_vphone(VphoneDeviceInfo {
+            id: format!("vphone:{vm}"),
+            vm_name: Some(vm.to_string()),
+            udid: None,
+            name: Some(vm.to_string()),
+            model: Some(model.to_string()),
+            device_type: None,
+            ios_version: Some(ver.to_string()),
+            endpoint: VphoneEndpoint::UnixSocket(std::path::PathBuf::from(format!(
+                "/tmp/{vm}/vphone.sock"
+            ))),
+        });
+        assert_eq!(dev.platform, "ios");
+        assert_eq!(dev.form_factor, Some(want_ff), "vm={vm}");
+        assert_eq!(dev.device_os, Some(want_os), "vm={vm}");
+        all_devices.push(dev);
+    }
+
+    let sims = vec![
+        SimulatorDevice {
+            udid: "SIM-TV".to_string(),
+            name: "Apple TV 4K (3rd generation)".to_string(),
+            runtime: "tvOS 18.2".to_string(),
+            state: "Booted".to_string(),
+            device_type_identifier: Some(
+                "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-3rd-generation-4K".to_string(),
+            ),
+        },
+        SimulatorDevice {
+            udid: "SIM-WATCH".to_string(),
+            name: "Apple Watch Ultra 2".to_string(),
+            runtime: "watchOS 11.2".to_string(),
+            state: "Booted".to_string(),
+            device_type_identifier: Some(
+                "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-2-49mm".to_string(),
+            ),
+        },
+    ];
+    merge_simulator_devices(&mut all_devices, &sims);
+
+    let tv_json = serde_json::to_value(&all_devices[0]).expect("serialize android tv");
+    assert_eq!(tv_json["platform"], "android");
+    assert_eq!(tv_json["formFactor"], "tv");
+    assert_eq!(tv_json["deviceOs"], "android-tv");
+
+    let fire_json = serde_json::to_value(&all_devices[1]).expect("serialize fire tv");
+    assert_eq!(fire_json["platform"], "android");
+    assert_eq!(fire_json["formFactor"], "tv");
+    assert_eq!(fire_json["deviceOs"], "fire-tv");
+
+    let wear_json = serde_json::to_value(&all_devices[2]).expect("serialize wear os");
+    assert_eq!(wear_json["platform"], "android");
+    assert_eq!(wear_json["formFactor"], "watch");
+    assert_eq!(wear_json["deviceOs"], "wear-os");
+
+    let unprobed_json = serde_json::to_value(&all_devices[3]).expect("serialize unprobed");
+    assert!(unprobed_json.get("formFactor").is_none());
+    assert!(unprobed_json.get("deviceOs").is_none());
+
+    let compact = format_devices_compact(&all_devices);
+    assert!(compact.contains("[tv/android-tv]"));
+    assert!(compact.contains("[tv/fire-tv]"));
+    assert!(compact.contains("[watch/wear-os]"));
+    assert!(compact.contains("tv4k (tvOS 27.2)  [tv/tvos]"));
+    assert!(compact.contains("watch (watchOS 27.2)  [watch/watchos]"));
+    assert!(compact.contains("ipad (iPadOS 27.0.1)  [tablet/ipados]"));
+    assert!(compact.contains("vision (visionOS 27.2.1)  [vision/visionos]"));
+    assert!(compact.contains("duo (iOS 27.2)  [foldable/ios]"));
+    assert!(compact.contains("Apple TV 4K (3rd generation) (tvOS 18.2)  [tv/tvos]"));
+
+    let md = format_devices_markdown(&all_devices);
+    assert!(md.starts_with("# Devices\n\n| Platform | Form Factor | OS |"));
+    assert!(md.contains("| android | tv | android-tv | 192.168.1.50:5555 |"));
+    assert!(md.contains("| android | tv | fire-tv | 192.168.1.51:5555 |"));
+    assert!(md.contains("| android | watch | wear-os | watch-01 |"));
+    assert!(md.contains("| ios | tv | tvos | vphone:tv4k |"));
+    assert!(md.contains("| ios | vision | visionos | vphone:vision |"));
+    assert!(md.contains("| ios | foldable | ios | vphone:duo |"));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn tv_remote_and_watch_keys_parse_and_map_across_cli_vphone_cloud_and_mcp() {
+    use crate::cli::{normalize_press_key_name, usage_for};
+    use crate::cloud::build_cloud_press_action;
+    use crate::mcp::{mcp_tool_definitions, parse_mcp_tool_call};
+    use crate::vphone::{map_vphone_press_action, VphonePressAction};
+
+    let cli_cases = [
+        ("dpad_up", "up"),
+        ("up", "up"),
+        ("dpad_down", "down"),
+        ("down", "down"),
+        ("dpad_left", "left"),
+        ("left", "left"),
+        ("dpad_right", "right"),
+        ("right", "right"),
+        ("dpad_center", "dpad_center"),
+        ("select", "dpad_center"),
+        ("ok", "dpad_center"),
+        ("menu", "menu"),
+        ("play_pause", "play_pause"),
+        ("media_play", "media_play"),
+        ("media_pause", "media_pause"),
+        ("media_next", "media_next"),
+        ("media_prev", "media_prev"),
+        ("rewind", "rewind"),
+        ("fast_forward", "fast_forward"),
+        ("channel_up", "channel_up"),
+        ("channel_down", "channel_down"),
+        ("mute", "mute"),
+        ("captions", "captions"),
+        ("guide", "guide"),
+        ("info", "info"),
+        ("stem_primary", "stem_primary"),
+        ("crown", "stem_primary"),
+        ("watch_button", "stem_primary"),
+        ("stem_1", "stem_1"),
+        ("stem_2", "stem_2"),
+        ("stem_3", "stem_3"),
+        ("sleep", "sleep"),
+        ("wakeup", "wakeup"),
+    ];
+
+    for (raw, canonical) in cli_cases {
+        assert_eq!(
+            normalize_press_key_name(raw).expect("normalize key"),
+            canonical,
+            "raw={raw}"
+        );
+    }
+
+    let help = usage_for(Some("press"));
+    assert!(help.contains("dpad_center"));
+    assert!(help.contains("play_pause"));
+    assert!(help.contains("stem_primary"));
+    assert!(help.contains("wakeup"));
+
+    assert_eq!(
+        map_vphone_press_action("home").expect("home"),
+        VphonePressAction::Button("home")
+    );
+    assert_eq!(
+        map_vphone_press_action("dpad_up").expect("dpad_up"),
+        VphonePressAction::Key("up")
+    );
+    assert_eq!(
+        map_vphone_press_action("dpad_center").expect("dpad_center"),
+        VphonePressAction::Key("return")
+    );
+    assert_eq!(
+        map_vphone_press_action("select").expect("select"),
+        VphonePressAction::Key("return")
+    );
+    assert_eq!(
+        map_vphone_press_action("menu").expect("menu"),
+        VphonePressAction::Hid {
+            page: 0x0C,
+            usage: 0x0040
+        }
+    );
+    assert_eq!(
+        map_vphone_press_action("play_pause").expect("play_pause"),
+        VphonePressAction::Hid {
+            page: 0x0C,
+            usage: 0x00CD
+        }
+    );
+    assert_eq!(
+        map_vphone_press_action("media_play").expect("media_play"),
+        VphonePressAction::Hid {
+            page: 0x0C,
+            usage: 0x00B0
+        }
+    );
+    assert_eq!(
+        map_vphone_press_action("media_pause").expect("media_pause"),
+        VphonePressAction::Hid {
+            page: 0x0C,
+            usage: 0x00B1
+        }
+    );
+    assert_eq!(
+        map_vphone_press_action("media_next").expect("media_next"),
+        VphonePressAction::Hid {
+            page: 0x0C,
+            usage: 0x00B5
+        }
+    );
+    assert_eq!(
+        map_vphone_press_action("media_prev").expect("media_prev"),
+        VphonePressAction::Hid {
+            page: 0x0C,
+            usage: 0x00B6
+        }
+    );
+    assert_eq!(
+        map_vphone_press_action("rewind").expect("rewind"),
+        VphonePressAction::Hid {
+            page: 0x0C,
+            usage: 0x00B4
+        }
+    );
+    assert_eq!(
+        map_vphone_press_action("fast_forward").expect("fast_forward"),
+        VphonePressAction::Hid {
+            page: 0x0C,
+            usage: 0x00B3
+        }
+    );
+    assert_eq!(
+        map_vphone_press_action("channel_up").expect("channel_up"),
+        VphonePressAction::Hid {
+            page: 0x0C,
+            usage: 0x009C
+        }
+    );
+    assert_eq!(
+        map_vphone_press_action("channel_down").expect("channel_down"),
+        VphonePressAction::Hid {
+            page: 0x0C,
+            usage: 0x009D
+        }
+    );
+    assert_eq!(
+        map_vphone_press_action("mute").expect("mute"),
+        VphonePressAction::Hid {
+            page: 0x0C,
+            usage: 0x00E2
+        }
+    );
+    assert_eq!(
+        map_vphone_press_action("captions").expect("captions"),
+        VphonePressAction::Hid {
+            page: 0x0C,
+            usage: 0x0061
+        }
+    );
+    assert_eq!(
+        map_vphone_press_action("guide").expect("guide"),
+        VphonePressAction::Hid {
+            page: 0x0C,
+            usage: 0x008D
+        }
+    );
+    assert_eq!(
+        map_vphone_press_action("info").expect("info"),
+        VphonePressAction::Hid {
+            page: 0x0C,
+            usage: 0x0209
+        }
+    );
+    assert_eq!(
+        map_vphone_press_action("stem_primary").expect("stem_primary"),
+        VphonePressAction::Button("home")
+    );
+    assert_eq!(
+        map_vphone_press_action("crown").expect("crown"),
+        VphonePressAction::Button("home")
+    );
+    assert_eq!(
+        map_vphone_press_action("stem_1").expect("stem_1"),
+        VphonePressAction::Button("side")
+    );
+    assert_eq!(
+        map_vphone_press_action("stem_2").expect("stem_2"),
+        VphonePressAction::Hid {
+            page: 0x0C,
+            usage: 0x0095
+        }
+    );
+    assert_eq!(
+        map_vphone_press_action("stem_3").expect("stem_3"),
+        VphonePressAction::Hid {
+            page: 0x0C,
+            usage: 0x0096
+        }
+    );
+    assert_eq!(
+        map_vphone_press_action("sleep").expect("sleep"),
+        VphonePressAction::Hid {
+            page: 0x01,
+            usage: 0x0082
+        }
+    );
+    assert_eq!(
+        map_vphone_press_action("wakeup").expect("wakeup"),
+        VphonePressAction::Hid {
+            page: 0x01,
+            usage: 0x0083
+        }
+    );
+
+    assert_eq!(
+        build_cloud_press_action("dpad_center").expect("cloud dpad_center"),
+        json!({ "type": "key", "keyCode": 23 })
+    );
+    assert_eq!(
+        build_cloud_press_action("play_pause").expect("cloud play_pause"),
+        json!({ "type": "key", "keyCode": 85 })
+    );
+    assert_eq!(
+        build_cloud_press_action("stem_primary").expect("cloud stem_primary"),
+        json!({ "type": "key", "keyCode": 264 })
+    );
+
+    let tools = mcp_tool_definitions();
+    let press_tool = tools
+        .iter()
+        .find(|t| t["name"] == "phone_press")
+        .expect("phone_press tool");
+    let desc = press_tool["description"].as_str().unwrap_or("");
+    assert!(desc.contains("dpad_center"));
+    assert!(desc.contains("play_pause"));
+    assert!(desc.contains("stem_primary"));
+
+    let base_global = GlobalOptions::default();
+    let (_, cmd_select) =
+        parse_mcp_tool_call("phone_press", &json!({ "key": "select" }), &base_global)
+            .expect("mcp select");
+    assert_eq!(
+        cmd_select,
+        Command::Press {
+            key: "dpad_center".to_string()
+        }
+    );
+    let (_, cmd_crown) =
+        parse_mcp_tool_call("phone_press", &json!({ "key": "crown" }), &base_global)
+            .expect("mcp crown");
+    assert_eq!(
+        cmd_crown,
+        Command::Press {
+            key: "stem_primary".to_string()
+        }
+    );
+    let (_, cmd_menu) = parse_mcp_tool_call("phone_press", &json!({ "key": "menu" }), &base_global)
+        .expect("mcp menu");
+    assert_eq!(
+        cmd_menu,
+        Command::Press {
+            key: "menu".to_string()
+        }
+    );
+    assert!(parse_mcp_tool_call(
+        "phone_press",
+        &json!({ "key": "nonexistent_key" }),
+        &base_global
+    )
+    .is_err());
+}
+
+#[test]
+fn focused_flag_preserves_from_android_uiautomator_and_vphone_and_renders_in_snapshot_and_read() {
+    use crate::output::{format_snapshot_compact, format_snapshot_markdown, snapshot_to_json};
+    use crate::vphone::parse_vphone_ui_tree;
+    use lusor_drivers::uiautomator::{parse_uiautomator_hierarchy, ScreenSize};
+
+    let tv_xml = r#"<hierarchy rotation="0">
+  <node class="android.widget.FrameLayout" package="com.google.android.tvlauncher" bounds="[0,0][1920,1080]" enabled="true">
+    <node class="android.widget.FrameLayout" package="com.google.android.tvlauncher" text="Netflix" clickable="true" focusable="true" focused="true" enabled="true" bounds="[100,200][420,380]" />
+    <node class="android.widget.FrameLayout" package="com.google.android.tvlauncher" text="YouTube" clickable="true" focusable="true" focused="false" enabled="true" bounds="[460,200][780,380]" />
+  </node>
+</hierarchy>"#;
+    let parsed = parse_uiautomator_hierarchy(tv_xml, Some(ScreenSize::new(1920, 1080)));
+    let mut elements: Vec<InteractElement> = parsed
+        .nodes
+        .iter()
+        .map(InteractElement::from_structured_node)
+        .collect();
+    for (idx, el) in elements.iter_mut().enumerate() {
+        el.r#ref = Some(format!("e{idx}"));
+    }
+    assert_eq!(elements[1].focused, Some(true));
+    assert_eq!(elements[2].focused, None);
+
+    let screen = SnapshotScreen {
+        seq: 1,
+        size: Some(ScreenSize::new(1920, 1080)),
+        app: Some("com.google.android.tvlauncher".to_string()),
+        elements,
+        formatted: None,
+    };
+
+    let compact_i = format_snapshot_compact(&screen, true);
+    assert!(
+        compact_i.contains("[e1] view \"Netflix\" [focused]"),
+        "expected focused card in interactive compact snapshot: {compact_i}"
+    );
+    assert!(
+        !compact_i.contains("\"YouTube\" [focused]"),
+        "unfocused element must not have [focused]: {compact_i}"
+    );
+
+    let md = format_snapshot_markdown(&screen, true);
+    assert!(
+        md.contains("Netflix `[focused]`"),
+        "expected `[focused]` badge in Markdown read: {md}"
+    );
+
+    let json_val = snapshot_to_json(&screen, false);
+    assert_eq!(json_val["elements"][1]["focused"], json!(true));
+    assert!(json_val["elements"][2].get("focused").is_none());
+
+    let vphone_tree = json!({
+        "elements": [
+            {
+                "role": "button",
+                "label": "Play Movie",
+                "focused": true,
+                "frame": { "x": 100, "y": 200, "width": 300, "height": 80 }
+            },
+            {
+                "role": "other",
+                "label": "Settings Tile",
+                "traits": 0x20_0000_u64,
+                "frame": { "x": 420, "y": 200, "width": 300, "height": 80 }
+            },
+            {
+                "role": "button",
+                "label": "Other Tile",
+                "frame": { "x": 740, "y": 200, "width": 300, "height": 80 }
+            }
+        ]
+    });
+    let vp_els = parse_vphone_ui_tree(&vphone_tree);
+    assert_eq!(vp_els.len(), 3);
+    assert_eq!(vp_els[0].focused, Some(true));
+    assert_eq!(vp_els[1].focused, Some(true));
+    assert_eq!(vp_els[2].focused, None);
+}
+
+struct ScopedEnvGuard {
+    entries: Vec<(&'static str, Option<String>)>,
+}
+
+impl ScopedEnvGuard {
+    fn set(vars: &[(&'static str, String)]) -> Self {
+        let mut entries = Vec::with_capacity(vars.len());
+        for (key, val) in vars {
+            entries.push((*key, std::env::var(key).ok()));
+            std::env::set_var(key, val);
+        }
+        Self { entries }
+    }
+}
+
+impl Drop for ScopedEnvGuard {
+    fn drop(&mut self) {
+        for (key, prev) in self.entries.drain(..).rev() {
+            match prev {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn vphone_explicit_endpoint_device_matching_alias_and_mismatch_refusal() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use crate::backend::verify_explicit_vphone_device_match;
+    use crate::device_aliases::{DeviceRegistry, DEVICES_FILE_ENV};
+    use crate::vphone::{VphoneDeviceInfo, VphoneEndpoint};
+
+    // 1. Unit checks for verify_explicit_vphone_device_match (ID, UDID, vm_name, name, endpoint, aliases).
+    let probed = VphoneDeviceInfo {
+        id: "00008110-HTTP00000001".to_string(),
+        vm_name: Some("lab-ios27".to_string()),
+        udid: Some("00008110-HTTP00000001".to_string()),
+        name: Some("HTTP Virtual iPad".to_string()),
+        model: Some("iPad16,3".to_string()),
+        device_type: Some("iPad".to_string()),
+        ios_version: Some("27.1".to_string()),
+        endpoint: VphoneEndpoint::Http {
+            base_url: "http://127.0.0.1:18080".to_string(),
+            token: None,
+        },
+    };
+    let mut registry = DeviceRegistry::default();
+    registry
+        .set_alias("00008110-HTTP00000001", "my-vphone")
+        .expect("set matching alias");
+    registry
+        .set_alias("emulator-5554", "other-phone")
+        .expect("set mismatched alias");
+    registry
+        .set_alias("emulator-9999", "HTTP Virtual iPad")
+        .expect("set shadowing alias");
+
+    for ok_selector in [
+        "00008110-HTTP00000001",
+        "00008110HTTP00000001",
+        "lab-ios27",
+        "vphone:lab-ios27",
+        "http://127.0.0.1:18080",
+        "http://127.0.0.1:18080/",
+        "http://127.0.0.1:18080/v1/rpc",
+        "vphone:http://127.0.0.1:18080",
+        "my-vphone",
+    ] {
+        assert!(
+            verify_explicit_vphone_device_match(&probed, ok_selector, &registry).is_ok(),
+            "selector `{ok_selector}` should match probed endpoint"
+        );
+    }
+
+    // Stored alias shadowing the display name for a different device must fail closed.
+    let shadowed = verify_explicit_vphone_device_match(&probed, "HTTP Virtual iPad", &registry)
+        .expect_err("alias pointing to another device must mismatch");
+    assert_eq!(shadowed.code, "device_mismatch");
+    assert_eq!(shadowed.exit_code, EXIT_BAD_REQUEST);
+
+    // Without that shadowing alias, display name matches case-insensitively.
+    let empty_registry = DeviceRegistry::default();
+    assert!(
+        verify_explicit_vphone_device_match(&probed, "http virtual ipad", &empty_registry).is_ok()
+    );
+
+    for bad_selector in [
+        "other-phone",
+        "emulator-5554",
+        "00008110-WRONG0000001",
+        "other-vm",
+    ] {
+        let err = verify_explicit_vphone_device_match(&probed, bad_selector, &registry)
+            .expect_err("mismatched selector must fail");
+        assert_eq!(err.code, "device_mismatch");
+        assert_eq!(err.exit_code, EXIT_BAD_REQUEST);
+    }
+
+    // 2. End-to-end CLI and MCP dispatch against a live loopback HTTP fixture.
+    let _env_guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let devices_file = tmp.path().join("devices.json");
+    let mut disk_reg = DeviceRegistry::default();
+    disk_reg
+        .set_alias("00008110-HTTP00000001", "lab-alias")
+        .expect("set lab-alias");
+    disk_reg
+        .set_alias("emulator-5554", "wrong-alias")
+        .expect("set wrong-alias");
+    std::fs::write(
+        &devices_file,
+        serde_json::to_string_pretty(&disk_reg).expect("encode reg"),
+    )
+    .expect("write devices.json");
+    let _env = ScopedEnvGuard::set(&[
+        ("HOME", tmp.path().display().to_string()),
+        (DEVICES_FILE_ENV, devices_file.display().to_string()),
+    ]);
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock vphone http");
+    let port = listener.local_addr().expect("addr").port();
+    listener.set_nonblocking(true).expect("nonblocking");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let seen_methods = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_bg = Arc::clone(&seen_methods);
+
+    let handle = thread::spawn(move || {
+        while !stop_bg.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let (_, _, body_bytes) = read_loopback_http_request(&mut stream);
+                    let req_json: Value =
+                        serde_json::from_slice(&body_bytes).unwrap_or(Value::Null);
+                    let method = req_json
+                        .get("method")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    seen_bg.lock().expect("lock methods").push(method.clone());
+
+                    let resp_body = match method.as_str() {
+                        "device.info" => json!({
+                            "ok": true,
+                            "result": {
+                                "name": "HTTP Virtual iPad",
+                                "udid": "00008110-HTTP00000001",
+                                "model": "iPad16,3",
+                                "os_version": "27.1"
+                            }
+                        }),
+                        "device.screen" => json!({
+                            "ok": true,
+                            "result": { "width": 820, "height": 1180 }
+                        }),
+                        "apps.foreground" => json!({
+                            "ok": true,
+                            "result": { "bundle_id": "com.apple.mobilesafari" }
+                        }),
+                        "ui.tree" => json!({
+                            "ok": true,
+                            "result": {
+                                "elements": [{
+                                    "role": "button",
+                                    "frame": { "x": 10, "y": 20, "width": 100, "height": 40 },
+                                    "label": "Go",
+                                    "enabled": true,
+                                    "visible": true,
+                                    "clickable": true
+                                }]
+                            }
+                        }),
+                        "input.tap" => json!({ "ok": true, "result": {} }),
+                        _ => json!({ "ok": false, "error": "unexpected method" }),
+                    };
+                    let encoded = serde_json::to_string(&resp_body).expect("encode");
+                    let http = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{encoded}",
+                        encoded.len()
+                    );
+                    let _ = stream.write_all(http.as_bytes());
+                    let _ = stream.flush();
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let base_url = format!("http://127.0.0.1:{port}");
+    let sessions_dir = tmp.path().join(".phone-cli").join("sessions");
+
+    // Mismatched CLI -d must fail with device_mismatch, zero action RPCs, and zero session files.
+    let mismatch_cli = parse_args(&s(&[
+        "--vphone-url",
+        &base_url,
+        "-d",
+        "wrong-alias",
+        "tap",
+        "10",
+        "20",
+    ]))
+    .expect("parse mismatch cli");
+    let err = dispatch_command(&mismatch_cli.global, &mismatch_cli.command)
+        .expect_err("mismatched -d must fail");
+    assert_eq!(err.code, "device_mismatch");
+    assert_eq!(err.exit_code, EXIT_BAD_REQUEST);
+    assert!(
+        !sessions_dir.exists(),
+        "mismatch must not open or create any session file"
+    );
+
+    // Mismatched MCP device + vphoneUrl must also fail with device_mismatch and zero action RPCs.
+    let (mcp_global, mcp_cmd) = parse_mcp_tool_call(
+        "phone_tap",
+        &json!({
+            "vphoneUrl": base_url,
+            "device": "unrelated-device",
+            "x": 10,
+            "y": 20
+        }),
+        &GlobalOptions::default(),
+    )
+    .expect("parse mcp tap");
+    let mcp_err =
+        dispatch_command(&mcp_global, &mcp_cmd).expect_err("mismatched MCP device must fail");
+    assert_eq!(mcp_err.code, "device_mismatch");
+    assert_eq!(mcp_err.exit_code, EXIT_BAD_REQUEST);
+
+    {
+        let methods = seen_methods.lock().expect("lock methods");
+        assert!(
+            !methods.iter().any(|m| m == "input.tap" || m == "ui.tree"),
+            "no action or UI read RPCs may be sent on mismatch: {methods:?}"
+        );
+    }
+
+    // Matching alias succeeds and binds the persisted session device_id to probed.id (the UDID),
+    // not the caller label.
+    let match_cli = parse_args(&s(&[
+        "--vphone-url",
+        &base_url,
+        "-d",
+        "lab-alias",
+        "snapshot",
+        "--json",
+    ]))
+    .expect("parse matching cli");
+    let out = dispatch_command(&match_cli.global, &match_cli.command)
+        .expect("matching alias must succeed");
+    assert_eq!(out.json["seq"], 1);
+
+    let expected_key = default_session_key(false, Platform::Ios, "00008110-HTTP00000001");
+    let saved = load_session_optional(&sessions_dir, &expected_key)
+        .expect("load session")
+        .expect("session keyed by probed.id must exist");
+    assert_eq!(saved.device, "00008110-HTTP00000001");
+    let alias_key = default_session_key(false, Platform::Ios, "lab-alias");
+    assert!(
+        load_session_optional(&sessions_dir, &alias_key)
+            .expect("load alias key")
+            .is_none(),
+        "session must not be keyed by raw caller label"
+    );
+
+    stop.store(true, Ordering::Release);
+    handle.join().expect("join http mock");
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn vphone_explicit_endpoint_alias_rejects_spoofed_display_name() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use crate::backend::verify_explicit_vphone_device_match;
+    use crate::device_aliases::{DeviceRegistry, DEVICES_FILE_ENV};
+    use crate::vphone::{VphoneDeviceInfo, VphoneEndpoint};
+
+    let device_a_id = "00008110-DEVICEA00001";
+    let guest_b_id = "00008110-GUESTB000002";
+
+    let guest_b = VphoneDeviceInfo {
+        id: guest_b_id.to_string(),
+        vm_name: Some("guest-b-vm".to_string()),
+        udid: Some(guest_b_id.to_string()),
+        name: Some(device_a_id.to_string()),
+        model: Some("iPhone17,1".to_string()),
+        device_type: Some("iPhone".to_string()),
+        ios_version: Some("27.1".to_string()),
+        endpoint: VphoneEndpoint::Http {
+            base_url: "http://127.0.0.1:18081".to_string(),
+            token: None,
+        },
+    };
+    let mut registry = DeviceRegistry::default();
+    registry
+        .set_alias(device_a_id, "device-a")
+        .expect("set device-a alias");
+    registry
+        .set_alias(guest_b_id, "guest-b")
+        .expect("set guest-b alias");
+
+    let err = verify_explicit_vphone_device_match(&guest_b, "device-a", &registry)
+        .expect_err("alias for device A must not match guest B via spoofed display name");
+    assert_eq!(err.code, "device_mismatch");
+    assert_eq!(err.exit_code, EXIT_BAD_REQUEST);
+
+    assert!(
+        verify_explicit_vphone_device_match(&guest_b, "guest-b", &registry).is_ok(),
+        "alias pointing to guest B direct identity must match"
+    );
+
+    let _env_guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let devices_file = tmp.path().join("devices.json");
+    std::fs::write(
+        &devices_file,
+        serde_json::to_string_pretty(&registry).expect("encode registry"),
+    )
+    .expect("write devices.json");
+    let _env = ScopedEnvGuard::set(&[
+        ("HOME", tmp.path().display().to_string()),
+        (DEVICES_FILE_ENV, devices_file.display().to_string()),
+    ]);
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock vphone http");
+    let port = listener.local_addr().expect("addr").port();
+    listener.set_nonblocking(true).expect("nonblocking");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let seen_methods = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_bg = Arc::clone(&seen_methods);
+
+    let handle = thread::spawn(move || {
+        while !stop_bg.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let (_, _, body_bytes) = read_loopback_http_request(&mut stream);
+                    let req_json: Value =
+                        serde_json::from_slice(&body_bytes).unwrap_or(Value::Null);
+                    let method = req_json
+                        .get("method")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    seen_bg.lock().expect("lock methods").push(method.clone());
+
+                    let resp_body = match method.as_str() {
+                        "device.info" => json!({
+                            "ok": true,
+                            "result": {
+                                "name": device_a_id,
+                                "udid": guest_b_id,
+                                "model": "iPhone17,1",
+                                "os_version": "27.1"
+                            }
+                        }),
+                        "device.screen" => json!({
+                            "ok": true,
+                            "result": { "width": 393, "height": 852 }
+                        }),
+                        "input.tap" => json!({ "ok": true, "result": {} }),
+                        _ => json!({ "ok": false, "error": "unexpected method" }),
+                    };
+                    let encoded = serde_json::to_string(&resp_body).expect("encode");
+                    let http = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{encoded}",
+                        encoded.len()
+                    );
+                    let _ = stream.write_all(http.as_bytes());
+                    let _ = stream.flush();
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let base_url = format!("http://127.0.0.1:{port}");
+    let mismatch_cli = parse_args(&s(&[
+        "--vphone-url",
+        &base_url,
+        "-d",
+        "device-a",
+        "tap",
+        "10",
+        "10",
+    ]))
+    .expect("parse spoofed-name mismatch cli");
+    let dispatch_err = dispatch_command(&mismatch_cli.global, &mismatch_cli.command)
+        .expect_err("stored alias for device A must fail against guest B with spoofed name");
+    assert_eq!(dispatch_err.code, "device_mismatch");
+    assert_eq!(dispatch_err.exit_code, EXIT_BAD_REQUEST);
+    {
+        let methods = seen_methods.lock().expect("lock methods");
+        assert!(
+            !methods.iter().any(|m| m == "input.tap"),
+            "no action RPCs may be sent on spoofed-name alias mismatch: {methods:?}"
+        );
+    }
+
+    let ok_cli = parse_args(&s(&[
+        "--vphone-url",
+        &base_url,
+        "-d",
+        "guest-b",
+        "tap",
+        "10",
+        "10",
+    ]))
+    .expect("parse matching alias cli");
+    dispatch_command(&ok_cli.global, &ok_cli.command)
+        .expect("matching direct alias must dispatch tap");
+    {
+        let methods = seen_methods.lock().expect("lock methods");
+        assert!(
+            methods.iter().any(|m| m == "input.tap"),
+            "matching alias should send input.tap: {methods:?}"
+        );
+    }
+
+    stop.store(true, Ordering::Release);
+    handle.join().expect("join http mock");
+}
+
+#[test]
+fn vphone_http_rpc_rejects_redirects_without_following() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use crate::vphone::{probe_vphone_endpoint, VphoneBackend, VphoneEndpoint};
+
+    let target_listener = TcpListener::bind("127.0.0.1:0").expect("bind redirect target");
+    let target_port = target_listener.local_addr().expect("target addr").port();
+    target_listener.set_nonblocking(true).expect("nonblocking");
+    let target_hit = Arc::new(AtomicBool::new(false));
+    let target_hit_bg = Arc::clone(&target_hit);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_target = Arc::clone(&stop);
+
+    let target_thread = thread::spawn(move || {
+        while !stop_target.load(Ordering::Acquire) {
+            match target_listener.accept() {
+                Ok((mut stream, _)) => {
+                    target_hit_bg.store(true, Ordering::Release);
+                    let body = r#"{"ok":true,"result":{}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let redirect_listener = TcpListener::bind("127.0.0.1:0").expect("bind redirect server");
+    let redirect_port = redirect_listener
+        .local_addr()
+        .expect("redirect addr")
+        .port();
+    redirect_listener
+        .set_nonblocking(true)
+        .expect("nonblocking");
+    let stop_redirect = Arc::clone(&stop);
+    let redirect_thread = thread::spawn(move || {
+        while !stop_redirect.load(Ordering::Acquire) {
+            match redirect_listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let _ = read_loopback_http_request(&mut stream);
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{target_port}/v1/rpc\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let endpoint = VphoneEndpoint::Http {
+        base_url: format!("http://127.0.0.1:{redirect_port}"),
+        token: Some("loopback-token".to_string()),
+    };
+
+    let backend = VphoneBackend::new("vphone:redirect-test", endpoint.clone());
+    let rpc_err = backend
+        .rpc("device.info", &json!({}))
+        .expect_err("302 redirect must be rejected");
+    assert!(
+        rpc_err.contains("302") && rpc_err.to_ascii_lowercase().contains("redirect"),
+        "expected clear redirect error, got: {rpc_err}"
+    );
+
+    let probe_err = probe_vphone_endpoint(&endpoint, None)
+        .expect_err("probe against redirecting HTTP endpoint must fail");
+    assert!(
+        probe_err.contains("302") && probe_err.to_ascii_lowercase().contains("redirect"),
+        "expected clear redirect error from probe, got: {probe_err}"
+    );
+
+    assert!(
+        !target_hit.load(Ordering::Acquire),
+        "HTTP redirect target must never be contacted"
+    );
+
+    stop.store(true, Ordering::Release);
+    redirect_thread.join().expect("join redirect server");
+    target_thread.join().expect("join target server");
+}
+
+#[cfg(unix)]
+#[test]
+fn vphone_unix_socket_ping_only_without_guest_rpc_is_not_ready() {
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use crate::vphone::{discover_vphone_devices_in_dirs, probe_vphone_endpoint, VphoneEndpoint};
+
+    fn start_custom_unix_vphone(
+        sock_path: &std::path::Path,
+        screen_ok: bool,
+    ) -> (Arc<AtomicBool>, thread::JoinHandle<()>) {
+        if let Some(parent) = sock_path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent");
+        }
+        let listener = UnixListener::bind(sock_path).expect("bind unix sock");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let handle = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let Ok(cloned) = stream.try_clone() else {
+                            continue;
+                        };
+                        let mut reader = BufReader::new(cloned);
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            continue;
+                        }
+                        let req: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
+                        let resp = match req.get("t").and_then(Value::as_str) {
+                            Some("ping") => json!({ "ok": true, "pong": true }),
+                            Some("rpc") => {
+                                let method =
+                                    req.get("method").and_then(Value::as_str).unwrap_or("");
+                                if screen_ok && method == "device.screen" {
+                                    json!({ "ok": true, "result": { "width": 393, "height": 852 } })
+                                } else {
+                                    json!({ "ok": false, "error": "guest agent unavailable" })
+                                }
+                            }
+                            _ => json!({ "ok": false, "error": "bad request" }),
+                        };
+                        let encoded = serde_json::to_string(&resp).expect("encode");
+                        let _ = stream.write_all(encoded.as_bytes());
+                        let _ = stream.write_all(b"\n");
+                        let _ = stream.flush();
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (stop, handle)
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let machines_dir = tmp.path().join("machines");
+
+    // Host answers ping, but all guest RPCs (device.info, udid.get, device.screen) fail.
+    let ping_only_sock = machines_dir.join("booting-vm").join("vphone.sock");
+    let (stop_ping_only, h1) = start_custom_unix_vphone(&ping_only_sock, false);
+
+    // Host answers ping and device.screen succeeds even when device.info & udid.get fail.
+    let screen_ok_sock = machines_dir.join("screen-only-vm").join("vphone.sock");
+    let (stop_screen_ok, h2) = start_custom_unix_vphone(&screen_ok_sock, true);
+
+    let err = probe_vphone_endpoint(
+        &VphoneEndpoint::UnixSocket(ping_only_sock),
+        Some("booting-vm".to_string()),
+    )
+    .expect_err("ping-only unix socket must not report ready");
+    assert!(
+        err.contains("not ready") || err.contains("guest agent unavailable"),
+        "expected guest readiness error, got: {err}"
+    );
+
+    let ok_info = probe_vphone_endpoint(
+        &VphoneEndpoint::UnixSocket(screen_ok_sock),
+        Some("screen-only-vm".to_string()),
+    )
+    .expect("unix socket with working device.screen should report ready");
+    assert_eq!(ok_info.id, "vphone:screen-only-vm");
+
+    let discovered = discover_vphone_devices_in_dirs(std::slice::from_ref(&machines_dir));
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].id, "vphone:screen-only-vm");
+
+    stop_ping_only.store(true, Ordering::Release);
+    stop_screen_ok.store(true, Ordering::Release);
+    h1.join().expect("join ping-only server");
+    h2.join().expect("join screen-only server");
+}
+
+#[cfg(unix)]
+#[test]
+fn vphone_duplicate_vm_name_across_roots_disambiguates_and_rejects_bare_ambiguity() {
+    use crate::backend::{merge_vphone_devices, resolve_vphone_query, UnifiedDevice};
+    use crate::vphone::discover_vphone_devices_in_dirs;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root_a = tmp.path().join("root-a");
+    let root_b = tmp.path().join("root-b");
+
+    let sock_a = root_a.join("ios27").join("vphone.sock");
+    let sock_b = root_b.join("ios27").join("vphone.sock");
+    let sock_solo = root_a.join("ipad-solo").join("vphone.sock");
+
+    let _srv_a = MockVphoneUnixServer::start(
+        sock_a.clone(),
+        Some("00008110-AAAA000000000001"),
+        false,
+        false,
+        false,
+    );
+    let _srv_b = MockVphoneUnixServer::start(
+        sock_b.clone(),
+        Some("00008110-BBBB000000000002"),
+        false,
+        false,
+        false,
+    );
+    let _srv_solo = MockVphoneUnixServer::start(
+        sock_solo,
+        Some("00008110-CCCC000000000003"),
+        false,
+        false,
+        false,
+    );
+
+    let discovered = discover_vphone_devices_in_dirs(&[root_a.clone(), root_b.clone()]);
+    assert_eq!(discovered.len(), 3, "all three VMs must be discovered");
+
+    let solo = discovered
+        .iter()
+        .find(|d| d.vm_name.as_deref() == Some("ipad-solo"))
+        .expect("solo VM");
+    assert_eq!(
+        solo.id, "vphone:ipad-solo",
+        "unique vm_name keeps clean vphone:<name> ID"
+    );
+
+    let dup_a = discovered
+        .iter()
+        .find(|d| d.udid.as_deref() == Some("00008110-AAAA000000000001"))
+        .expect("dup A");
+    let dup_b = discovered
+        .iter()
+        .find(|d| d.udid.as_deref() == Some("00008110-BBBB000000000002"))
+        .expect("dup B");
+    assert!(dup_a.id.starts_with("vphone:ios27-"));
+    assert!(dup_b.id.starts_with("vphone:ios27-"));
+    assert_ne!(dup_a.id, dup_b.id);
+
+    // Deterministic regardless of root discovery order.
+    let reversed = discover_vphone_devices_in_dirs(&[root_b, root_a]);
+    let rev_a = reversed
+        .iter()
+        .find(|d| d.udid.as_deref() == Some("00008110-AAAA000000000001"))
+        .expect("rev A");
+    let rev_b = reversed
+        .iter()
+        .find(|d| d.udid.as_deref() == Some("00008110-BBBB000000000002"))
+        .expect("rev B");
+    assert_eq!(rev_a.id, dup_a.id);
+    assert_eq!(rev_b.id, dup_b.id);
+
+    // merge_vphone_devices keeps both colliding VMs instead of dropping the second.
+    let mut unified: Vec<UnifiedDevice> = Vec::new();
+    merge_vphone_devices(&mut unified, discovered.clone());
+    assert_eq!(unified.len(), 3);
+    assert!(unified.iter().any(|d| d.id == dup_a.id));
+    assert!(unified.iter().any(|d| d.id == dup_b.id));
+    assert!(unified.iter().any(|d| d.id == "vphone:ipad-solo"));
+
+    // Bare name and vphone:<name> must return ambiguous_device instead of silently picking the first.
+    for ambiguous in ["ios27", "vphone:ios27"] {
+        let err = resolve_vphone_query(&discovered, ambiguous)
+            .expect_err("colliding bare name must fail with ambiguous_device");
+        assert_eq!(err.code, "ambiguous_device");
+        assert_eq!(err.exit_code, EXIT_BAD_REQUEST);
+    }
+
+    // Disambiguated IDs, unique UDIDs, and unique bare names resolve cleanly.
+    assert_eq!(
+        resolve_vphone_query(&discovered, &dup_a.id)
+            .expect("exact dup A")
+            .expect("some")
+            .id,
+        dup_a.id
+    );
+    assert_eq!(
+        resolve_vphone_query(&discovered, &dup_b.id)
+            .expect("exact dup B")
+            .expect("some")
+            .id,
+        dup_b.id
+    );
+    assert_eq!(
+        resolve_vphone_query(&discovered, "ipad-solo")
+            .expect("unique bare name")
+            .expect("some")
+            .id,
+        "vphone:ipad-solo"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[allow(clippy::too_many_lines)]
+fn vphone_type_text_clear_propagates_cmd_a_and_delete_errors_before_typing() {
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use crate::vphone::{VphoneBackend, VphoneEndpoint};
+
+    fn start_key_failing_server(
+        sock_path: &std::path::Path,
+        fail_key_name: &'static str,
+    ) -> (
+        Arc<Mutex<Vec<Value>>>,
+        Arc<AtomicBool>,
+        thread::JoinHandle<()>,
+    ) {
+        let listener = UnixListener::bind(sock_path).expect("bind key-fail sock");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let log = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let log_bg = Arc::clone(&log);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let handle = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let Ok(cloned) = stream.try_clone() else {
+                            continue;
+                        };
+                        let mut reader = BufReader::new(cloned);
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            continue;
+                        }
+                        let req: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
+                        log_bg.lock().expect("lock log").push(req.clone());
+
+                        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                        let key_name = req
+                            .get("params")
+                            .and_then(|p| p.get("name"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let resp = if method == "input.key" && key_name == fail_key_name {
+                            json!({ "ok": false, "error": format!("injected {fail_key_name} failure") })
+                        } else {
+                            json!({ "ok": true, "result": {} })
+                        };
+                        let encoded = serde_json::to_string(&resp).expect("encode");
+                        let _ = stream.write_all(encoded.as_bytes());
+                        let _ = stream.write_all(b"\n");
+                        let _ = stream.flush();
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (log, stop, handle)
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    // Case 1: Cmd+A fails -> propagate error, never send delete or input.type.
+    let sock_a = tmp.path().join("fail-cmd-a.sock");
+    let (log_a, stop_a, h_a) = start_key_failing_server(&sock_a, "a");
+    let mut backend_a = VphoneBackend::new("vphone:clear-a", VphoneEndpoint::UnixSocket(sock_a));
+    let err_a = backend_a
+        .type_text("replacement", true)
+        .expect_err("Cmd+A failure must propagate");
+    assert!(
+        err_a.contains("injected a failure"),
+        "unexpected error: {err_a}"
+    );
+    {
+        let calls = log_a.lock().expect("lock a");
+        assert_eq!(
+            calls.len(),
+            1,
+            "must abort immediately after Cmd+A failure: {calls:?}"
+        );
+        assert_eq!(calls[0]["method"], "input.key");
+        assert_eq!(calls[0]["params"]["name"], "a");
+    }
+    stop_a.store(true, Ordering::Release);
+    h_a.join().expect("join server a");
+
+    // Case 2: Cmd+A succeeds, Delete fails -> propagate error, never send input.type.
+    let sock_del = tmp.path().join("fail-delete.sock");
+    let (log_del, stop_del, h_del) = start_key_failing_server(&sock_del, "delete");
+    let mut backend_del =
+        VphoneBackend::new("vphone:clear-del", VphoneEndpoint::UnixSocket(sock_del));
+    let err_del = backend_del
+        .type_text("replacement", true)
+        .expect_err("Delete failure must propagate");
+    assert!(
+        err_del.contains("injected delete failure"),
+        "unexpected error: {err_del}"
+    );
+    {
+        let calls = log_del.lock().expect("lock del");
+        assert_eq!(
+            calls.len(),
+            2,
+            "must send Cmd+A and Delete, then abort before input.type: {calls:?}"
+        );
+        assert_eq!(calls[0]["method"], "input.key");
+        assert_eq!(calls[0]["params"]["name"], "a");
+        assert_eq!(calls[1]["method"], "input.key");
+        assert_eq!(calls[1]["params"]["name"], "delete");
+    }
+    stop_del.store(true, Ordering::Release);
+    h_del.join().expect("join server del");
+}
+
+struct EnvRestoreGuard {
+    key: &'static str,
+    prev: Option<std::ffi::OsString>,
+}
+
+impl EnvRestoreGuard {
+    fn set(key: &'static str, value: &std::ffi::OsStr) -> Self {
+        let prev = std::env::var_os(key);
+        std::env::set_var(key, value);
+        Self { key, prev }
+    }
+}
+
+impl Drop for EnvRestoreGuard {
+    fn drop(&mut self) {
+        if let Some(val) = &self.prev {
+            std::env::set_var(self.key, val);
+        } else {
+            std::env::remove_var(self.key);
+        }
+    }
+}
+
+#[test]
+fn live_html_hides_readonly_badge_and_renders_overlay_and_stop_controls() {
+    use crate::live::{LiveServer, LiveServerConfig};
+
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let server = LiveServer::bind(
+        MockLiveDevice::sample_android(log),
+        LiveServerConfig::default(),
+    )
+    .expect("bind live server");
+    let port = server.info().port;
+    let shutdown = server.shutdown_handle();
+    let handle = thread::spawn(move || server.serve());
+
+    let (status, _, html_bytes) = send_raw_http(
+        port,
+        &format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    );
+    assert_eq!(status, 200);
+    let html = String::from_utf8(html_bytes).expect("utf8 html");
+    assert!(
+        html.contains("[hidden] { display: none !important; }"),
+        "embedded CSS must force [hidden] elements to display: none !important"
+    );
+    assert!(
+        html.contains(r#"<span id="readonly-badge" class="pill readonly" hidden>READ-ONLY</span>"#)
+    );
+    assert!(html.contains(r#"<div id="readonly-note" class="readonly-note" hidden>"#));
+    assert!(html.contains(r#"id="action-overlay-layer""#));
+    assert!(html.contains(r#"<svg id="gesture-svg"></svg>"#));
+    assert!(html.contains(r#"id="action-banner""#));
+    assert!(html.contains(r#"<button id="stop-btn" class="danger" type="button">Stop</button>"#));
+    assert!(!html.contains("innerHTML"));
+    assert!(!html.contains("http://"));
+    assert!(!html.contains("https://"));
+    assert!(!html.contains('\u{2014}'));
+    assert!(
+        !html.contains("lastEventId = data.event.id"),
+        "sendAction must not advance lastEventId ahead of interleaved /events"
+    );
+    assert!(
+        html.contains("seenEventIds.has(ev.id)"),
+        "renderActionEvent must deduplicate browser events via seenEventIds"
+    );
+
+    shutdown.stop();
+    handle.join().expect("join live server");
+}
+
+#[test]
+fn live_events_store_symlink_safety_permissions_and_bounding() {
+    use crate::live::{
+        append_live_event_to_dir, live_event_file_path, read_live_events_from_dir, LiveActionEvent,
+        MAX_LIVE_EVENT_FILE_BYTES, MAX_LIVE_EVENT_LINES,
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let events_dir = tmp.path().join("live-events");
+
+    // Physical iOS UDID normalization matches dashed and undashed lowercase forms to one file.
+    let dashed = "00008110-001A2B3C4D5E001E";
+    let undashed = "00008110001a2b3c4d5e001e";
+    assert_eq!(
+        live_event_file_path(&events_dir, Platform::Ios, dashed),
+        live_event_file_path(&events_dir, Platform::Ios, undashed)
+    );
+
+    let tap_ev = LiveActionEvent::tap(
+        "cli",
+        "tap e1",
+        Point { x: 120, y: 240 },
+        Some(ScreenSize {
+            width: 390,
+            height: 844,
+        }),
+    );
+    append_live_event_to_dir(&events_dir, Platform::Ios, dashed, &tap_ev).expect("append tap");
+
+    let read_back = read_live_events_from_dir(&events_dir, Platform::Ios, undashed);
+    assert_eq!(read_back.len(), 1);
+    assert_eq!(read_back[0].action, "tap");
+    assert_eq!(read_back[0].x, Some(120));
+    assert_eq!(read_back[0].y, Some(240));
+
+    let log_path = live_event_file_path(&events_dir, Platform::Ios, dashed);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir_mode = std::fs::metadata(&events_dir)
+            .expect("dir meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        let file_mode = std::fs::metadata(&log_path)
+            .expect("file meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
+
+        // Symlinked target file must be refused on write and ignored on read.
+        let victim = tmp.path().join("victim.txt");
+        std::fs::write(&victim, "untouched").expect("write victim");
+        let sym_path = live_event_file_path(&events_dir, Platform::Android, "sym-dev");
+        std::os::unix::fs::symlink(&victim, &sym_path).expect("symlink");
+        let err = append_live_event_to_dir(&events_dir, Platform::Android, "sym-dev", &tap_ev)
+            .expect_err("symlink target must fail");
+        assert_eq!(err.code, "unsafe_path");
+        assert_eq!(
+            std::fs::read_to_string(&victim).expect("victim"),
+            "untouched"
+        );
+        assert!(read_live_events_from_dir(&events_dir, Platform::Android, "sym-dev").is_empty());
+    }
+
+    // Compaction keeps the log bounded by MAX_LIVE_EVENT_LINES and MAX_LIVE_EVENT_FILE_BYTES.
+    for i in 0..240i32 {
+        let ev = LiveActionEvent::gesture(
+            "cli",
+            "swipe",
+            format!("swipe step {i} with padding text to trigger compaction"),
+            Point { x: 100, y: 1800 },
+            Point { x: 100, y: 400 },
+            Some(ScreenSize {
+                width: 1080,
+                height: 2400,
+            }),
+        );
+        append_live_event_to_dir(&events_dir, Platform::Android, "bounded-dev", &ev)
+            .expect("append bounded");
+    }
+    let bounded_path = live_event_file_path(&events_dir, Platform::Android, "bounded-dev");
+    let bounded_len = std::fs::metadata(&bounded_path)
+        .expect("bounded meta")
+        .len();
+    assert!(
+        bounded_len <= MAX_LIVE_EVENT_FILE_BYTES,
+        "event log size {bounded_len} exceeded {MAX_LIVE_EVENT_FILE_BYTES}"
+    );
+    let bounded_events = read_live_events_from_dir(&events_dir, Platform::Android, "bounded-dev");
+    assert!(!bounded_events.is_empty());
+    assert!(bounded_events.len() <= MAX_LIVE_EVENT_LINES);
+    assert!(bounded_events
+        .last()
+        .expect("last event")
+        .label
+        .contains("239"));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn live_server_events_endpoint_external_cli_and_stop_shutdown() {
+    use crate::live::{
+        append_live_event_to_dir, LiveActionEvent, LiveServer, LiveServerConfig,
+        LIVE_EVENTS_DIR_ENV,
+    };
+
+    let _env_guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let events_dir = tmp.path().join("events");
+    let _restore = EnvRestoreGuard::set(LIVE_EVENTS_DIR_ENV, events_dir.as_os_str());
+
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let server = LiveServer::bind(
+        MockLiveDevice::sample_android(Arc::clone(&log)),
+        LiveServerConfig {
+            port: None,
+            interval_ms: 250,
+            read_only: false,
+        },
+    )
+    .expect("bind live server");
+    let port = server.info().port;
+    let token = server.info().token.clone();
+    let handle = thread::spawn(move || server.serve());
+
+    // Record external CLI tap + swipe events for the same device.
+    let cli_tap = LiveActionEvent::tap(
+        "cli",
+        "tap e1",
+        Point { x: 540, y: 260 },
+        Some(ScreenSize {
+            width: 1080,
+            height: 2400,
+        }),
+    );
+    let cli_swipe = LiveActionEvent::gesture(
+        "cli",
+        "swipe",
+        "swipe up",
+        Point { x: 540, y: 1800 },
+        Point { x: 540, y: 600 },
+        Some(ScreenSize {
+            width: 1080,
+            height: 2400,
+        }),
+    );
+    append_live_event_to_dir(&events_dir, Platform::Android, "emulator-5554", &cli_tap)
+        .expect("cli tap");
+    append_live_event_to_dir(&events_dir, Platform::Android, "emulator-5554", &cli_swipe)
+        .expect("cli swipe");
+
+    // Also run a browser POST /action tap and confirm its event appears too.
+    let body = r#"{"action":"tap","x":250,"y":600}"#;
+    let (st, _, raw) = send_raw_http(
+        port,
+        &format!(
+            "POST /action HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Origin: http://127.0.0.1:{port}\r\n\
+             Sec-Fetch-Site: same-origin\r\n\
+             X-Phone-Live-Token: {token}\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\r\n\
+             {body}",
+            body.len()
+        ),
+    );
+    assert_eq!(st, 200);
+    let act_val: Value = serde_json::from_slice(&raw).expect("action json");
+    assert_eq!(act_val["ok"], true);
+    assert_eq!(act_val["event"]["source"], "live");
+    assert_eq!(act_val["event"]["x"], 250);
+    assert_eq!(act_val["event"]["y"], 600);
+
+    // Authenticated GET /events returns both external CLI and browser events.
+    let (st, _, raw) = send_raw_http(
+        port,
+        &format!(
+            "GET /events HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Origin: http://127.0.0.1:{port}\r\n\
+             Sec-Fetch-Site: same-origin\r\n\
+             X-Phone-Live-Token: {token}\r\n\
+             Connection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(st, 200);
+    let ev_resp: Value = serde_json::from_slice(&raw).expect("events json");
+    assert_eq!(ev_resp["ok"], true);
+    let events = ev_resp["events"].as_array().expect("events array");
+    assert_eq!(events.len(), 3);
+    assert!(events
+        .iter()
+        .any(|e| e["source"] == "cli" && e["action"] == "tap" && e["x"] == 540));
+    assert!(events.iter().any(|e| e["source"] == "cli"
+        && e["action"] == "swipe"
+        && e["y1"] == 1800
+        && e["y2"] == 600));
+    assert!(events
+        .iter()
+        .any(|e| e["source"] == "live" && e["action"] == "tap" && e["x"] == 250));
+
+    // ?since=<id> returns only subsequent events.
+    let first_id = events[0]["id"].as_str().expect("first id");
+    let (st, _, raw) = send_raw_http(
+        port,
+        &format!(
+            "GET /events?since={first_id} HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             X-Phone-Live-Token: {token}\r\n\
+             Connection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(st, 200);
+    let since_resp: Value = serde_json::from_slice(&raw).expect("since json");
+    assert_eq!(since_resp["events"].as_array().expect("arr").len(), 2);
+
+    // /frame.png remains clean raw PNG bytes.
+    let (st, _, png_bytes) = send_raw_http(
+        port,
+        &format!(
+            "GET /frame.png HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Phone-Live-Token: {token}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(st, 200);
+    assert!(png_bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+
+    // Bad Host, bad Origin, missing token, wrong token rejected on BOTH /events and /stop.
+    for (method, path) in [("GET", "/events"), ("POST", "/stop")] {
+        let (st, _, _) = send_raw_http(
+            port,
+            &format!(
+                "{method} {path} HTTP/1.1\r\nHost: evil.example:{port}\r\nX-Phone-Live-Token: {token}\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        assert_eq!(st, 403, "bad Host must be rejected on {method} {path}");
+
+        let (st, _, _) = send_raw_http(
+            port,
+            &format!(
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://evil.example\r\nX-Phone-Live-Token: {token}\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        assert_eq!(st, 403, "bad Origin must be rejected on {method} {path}");
+
+        let (st, _, _) = send_raw_http(
+            port,
+            &format!(
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        assert_eq!(st, 403, "missing token must be rejected on {method} {path}");
+
+        let (st, _, _) = send_raw_http(
+            port,
+            &format!(
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Phone-Live-Token: deadbeef\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        assert_eq!(st, 403, "wrong token must be rejected on {method} {path}");
+    }
+
+    // Wrong method on /events and /stop -> 405.
+    let (st, _, _) = send_raw_http(
+        port,
+        &format!(
+            "POST /events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Phone-Live-Token: {token}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(st, 405);
+    let (st, _, _) = send_raw_http(
+        port,
+        &format!(
+            "GET /stop HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Phone-Live-Token: {token}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(st, 405);
+
+    // Authenticated POST /stop returns {"ok":true,"stopped":true} and shuts down cleanly.
+    let (st, _, raw) = send_raw_http(
+        port,
+        &format!(
+            "POST /stop HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Origin: http://127.0.0.1:{port}\r\n\
+             Sec-Fetch-Site: same-origin\r\n\
+             X-Phone-Live-Token: {token}\r\n\
+             Content-Length: 0\r\n\
+             Connection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(st, 200);
+    let stop_val: Value = serde_json::from_slice(&raw).expect("stop json");
+    assert_eq!(stop_val, json!({ "ok": true, "stopped": true }));
+    handle.join().expect("server exits cleanly on POST /stop");
+
+    // POST /stop also works cleanly when --read-only is active.
+    let ro_server = LiveServer::bind(
+        MockLiveDevice::sample_android(Arc::new(Mutex::new(Vec::new()))),
+        LiveServerConfig {
+            port: None,
+            interval_ms: 250,
+            read_only: true,
+        },
+    )
+    .expect("bind read-only server");
+    let ro_port = ro_server.info().port;
+    let ro_token = ro_server.info().token.clone();
+    let ro_handle = thread::spawn(move || ro_server.serve());
+    let (st, _, raw) = send_raw_http(
+        ro_port,
+        &format!(
+            "POST /stop HTTP/1.1\r\nHost: 127.0.0.1:{ro_port}\r\nX-Phone-Live-Token: {ro_token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(st, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&raw).expect("ro stop json"),
+        json!({ "ok": true, "stopped": true })
+    );
+    ro_handle
+        .join()
+        .expect("read-only server exits cleanly on POST /stop");
+}
+
+#[test]
+fn skill_cli_gemini_and_dir_alias_parsing() {
+    let gemini = parse_args(&s(&["skill", "install", "--agent", "gemini"])).expect("gemini");
+    assert_eq!(
+        gemini.command,
+        Command::Skill(SkillAction::Install {
+            agent: Some(SkillAgent::Gemini),
+            scope: SkillScope::User,
+            target: None,
+        })
+    );
+
+    let dir_space =
+        parse_args(&s(&["skill", "install", "--dir", "/tmp/my-skills"])).expect("dir space");
+    assert_eq!(
+        dir_space.command,
+        Command::Skill(SkillAction::Install {
+            agent: None,
+            scope: SkillScope::User,
+            target: Some("/tmp/my-skills".to_string()),
+        })
+    );
+
+    let dir_eq = parse_args(&s(&["skill", "install", "--dir=/tmp/eq-skills"])).expect("dir eq");
+    assert_eq!(
+        dir_eq.command,
+        Command::Skill(SkillAction::Install {
+            agent: None,
+            scope: SkillScope::User,
+            target: Some("/tmp/eq-skills".to_string()),
+        })
+    );
+
+    assert!(parse_args(&s(&[
+        "skill", "install", "--target", "/tmp/a", "--dir", "/tmp/b"
+    ]))
+    .is_err());
+    assert!(parse_args(&s(&["skill", "show", "--dir", "/tmp/a"])).is_err());
+}
+
+#[test]
+fn skill_install_multi_agent_auto_detect_and_dedup() {
+    use crate::skill::resolve_install_targets_in_root;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+
+    // 1. Empty root falls back to .agents/skills/phone/SKILL.md with auto_detected=false.
+    let empty = resolve_install_targets_in_root(None, SkillScope::User, None, root);
+    assert!(!empty.auto_detected);
+    assert_eq!(empty.targets.len(), 1);
+    assert_eq!(empty.targets[0].agent, None);
+    assert_eq!(
+        empty.targets[0].path,
+        root.join(".agents/skills/phone/SKILL.md")
+    );
+
+    // 2. Explicit --agent gemini resolves to .gemini/skills/phone/SKILL.md.
+    let gemini =
+        resolve_install_targets_in_root(Some(SkillAgent::Gemini), SkillScope::User, None, root);
+    assert!(!gemini.auto_detected);
+    assert_eq!(gemini.targets.len(), 1);
+    assert_eq!(gemini.targets[0].agent, Some("gemini"));
+    assert_eq!(
+        gemini.targets[0].path,
+        root.join(".gemini/skills/phone/SKILL.md")
+    );
+
+    // 3. Multiple detected roots install into every detected agent directory in order.
+    std::fs::create_dir_all(root.join(".claude")).expect("mkdir .claude");
+    std::fs::create_dir_all(root.join(".codex")).expect("mkdir .codex");
+    std::fs::create_dir_all(root.join(".gemini")).expect("mkdir .gemini");
+    std::fs::create_dir_all(root.join(".pi/agent")).expect("mkdir .pi/agent");
+    let detected_user = resolve_install_targets_in_root(None, SkillScope::User, None, root);
+    assert!(detected_user.auto_detected);
+    let user_agents: Vec<_> = detected_user
+        .targets
+        .iter()
+        .filter_map(|t| t.agent)
+        .collect();
+    assert_eq!(user_agents, vec!["claude", "codex", "gemini", "pi"]);
+    assert_eq!(
+        detected_user.targets[3].path,
+        root.join(".pi/agent/skills/phone/SKILL.md")
+    );
+
+    // Project scope checks .pi instead of .pi/agent.
+    let detected_proj = resolve_install_targets_in_root(None, SkillScope::Project, None, root);
+    assert!(detected_proj.auto_detected);
+    assert_eq!(
+        detected_proj.targets[3].path,
+        root.join(".pi/skills/phone/SKILL.md")
+    );
+
+    // 4. Symlinked agent directories pointing to the same root are deduplicated.
+    #[cfg(unix)]
+    {
+        let dedup_tmp = tempfile::tempdir().expect("dedup tmp");
+        let dedup_root = dedup_tmp.path();
+        std::fs::create_dir_all(dedup_root.join(".claude")).expect("mkdir claude");
+        std::os::unix::fs::symlink(dedup_root.join(".claude"), dedup_root.join(".codex"))
+            .expect("symlink codex -> claude");
+        let deduped = resolve_install_targets_in_root(None, SkillScope::User, None, dedup_root);
+        assert!(deduped.auto_detected);
+        assert_eq!(deduped.targets.len(), 1);
+        assert_eq!(deduped.targets[0].agent, Some("claude"));
+    }
+}
+
+#[test]
+fn skill_install_run_skill_auto_detect_and_empty_home_fallback() {
+    let _env_guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let multi_home = tempfile::tempdir().expect("multi home");
+    std::fs::create_dir_all(multi_home.path().join(".claude")).expect("mkdir .claude");
+    std::fs::create_dir_all(multi_home.path().join(".codex")).expect("mkdir .codex");
+    std::fs::create_dir_all(multi_home.path().join(".gemini")).expect("mkdir .gemini");
+    {
+        let _restore = EnvRestoreGuard::set("HOME", multi_home.path().as_os_str());
+        let out = run_skill(&SkillAction::Install {
+            agent: None,
+            scope: SkillScope::User,
+            target: None,
+        })
+        .expect("multi install");
+        assert_eq!(out.json["autoDetected"], true);
+        assert_eq!(out.json["agents"], json!(["claude", "codex", "gemini"]));
+        let paths = out.json["paths"].as_array().expect("paths");
+        assert_eq!(paths.len(), 3);
+        assert_eq!(out.json["path"], paths[0]);
+        assert_eq!(out.json["files"].as_array().expect("files").len(), 12);
+        for p in paths {
+            let p_str = p.as_str().expect("path str");
+            assert!(out.text.contains(p_str), "compact text must list {p_str}");
+            assert!(std::path::Path::new(p_str).is_file());
+        }
+    }
+
+    let empty_home = tempfile::tempdir().expect("empty home");
+    {
+        let _restore = EnvRestoreGuard::set("HOME", empty_home.path().as_os_str());
+        let out = run_skill(&SkillAction::Install {
+            agent: None,
+            scope: SkillScope::User,
+            target: None,
+        })
+        .expect("fallback install");
+        let expected = empty_home
+            .path()
+            .join(".agents/skills/phone/SKILL.md")
+            .display()
+            .to_string();
+        assert_eq!(out.json["autoDetected"], false);
+        assert_eq!(out.json["path"], expected);
+        assert_eq!(out.json["paths"], json!([expected]));
+        assert_eq!(out.json["agents"], json!([]));
+        assert_eq!(out.json["files"].as_array().expect("files").len(), 4);
+    }
+}
+
+#[test]
+fn simulator_device_type_identifier_classifies_renamed_simulators() {
+    use crate::backend::merge_simulator_devices;
+    use crate::wda::{parse_booted_simulators, SimulatorDevice};
+    use lusor_drivers::adb::{DeviceOs, FormFactor};
+
+    let simctl_json = br#"{
+      "devices": {
+        "com.apple.CoreSimulator.SimRuntime.iOS-18-2": [
+          { "udid": "SIM-IPAD-1", "name": "QA Tablet", "state": "Booted", "isAvailable": true, "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M4" },
+          { "udid": "SIM-IPAD-2", "name": "iPhone QA", "state": "Booted", "isAvailable": true, "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M2" }
+        ],
+        "com.apple.CoreSimulator.SimRuntime.tvOS-18-2": [
+          { "udid": "SIM-TV-1", "name": "Living Room Box", "state": "Booted", "isAvailable": true, "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-3rd-generation-4K" }
+        ],
+        "com.apple.CoreSimulator.SimRuntime.watchOS-11-2": [
+          { "udid": "SIM-WATCH-1", "name": "Wrist Unit", "state": "Booted", "isAvailable": true, "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-10-46mm" }
+        ],
+        "com.apple.CoreSimulator.SimRuntime.xrOS-2-2": [
+          { "udid": "SIM-VISION-1", "name": "Spatial Lab", "state": "Booted", "isAvailable": true, "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Vision-Pro" }
+        ]
+      }
+    }"#;
+
+    let mut sims = parse_booted_simulators(simctl_json).expect("parse simctl");
+    assert_eq!(sims.len(), 5);
+    let by_udid = |udid: &str| sims.iter().find(|s| s.udid == udid).expect("sim");
+    assert_eq!(
+        by_udid("SIM-IPAD-1").device_type_identifier.as_deref(),
+        Some("com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M4")
+    );
+    assert_eq!(
+        by_udid("SIM-TV-1").device_type_identifier.as_deref(),
+        Some("com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-3rd-generation-4K")
+    );
+
+    sims.extend([
+        SimulatorDevice {
+            udid: "SIM-TV-NORT".to_string(),
+            name: "QA Box".to_string(),
+            runtime: String::new(),
+            state: "Booted".to_string(),
+            device_type_identifier: Some(
+                "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-3rd-generation-4K".to_string(),
+            ),
+        },
+        SimulatorDevice {
+            udid: "SIM-WATCH-NORT".to_string(),
+            name: "QA Wrist".to_string(),
+            runtime: String::new(),
+            state: "Booted".to_string(),
+            device_type_identifier: Some(
+                "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-10-46mm".to_string(),
+            ),
+        },
+        SimulatorDevice {
+            udid: "SIM-VISION-NORT".to_string(),
+            name: "QA Headset".to_string(),
+            runtime: String::new(),
+            state: "Booted".to_string(),
+            device_type_identifier: Some(
+                "com.apple.CoreSimulator.SimDeviceType.Apple-Vision-Pro".to_string(),
+            ),
+        },
+    ]);
+
+    let mut devices = Vec::new();
+    merge_simulator_devices(&mut devices, &sims);
+    let dev = |id: &str| devices.iter().find(|d| d.id == id).expect("merged device");
+
+    assert_eq!(dev("SIM-IPAD-1").form_factor, Some(FormFactor::Tablet));
+    assert_eq!(dev("SIM-IPAD-1").device_os, Some(DeviceOs::IpadOs));
+    assert_eq!(dev("SIM-IPAD-2").form_factor, Some(FormFactor::Tablet));
+    assert_eq!(dev("SIM-IPAD-2").device_os, Some(DeviceOs::IpadOs));
+    assert_eq!(dev("SIM-TV-1").form_factor, Some(FormFactor::Tv));
+    assert_eq!(dev("SIM-TV-1").device_os, Some(DeviceOs::TvOs));
+    assert_eq!(dev("SIM-WATCH-1").form_factor, Some(FormFactor::Watch));
+    assert_eq!(dev("SIM-WATCH-1").device_os, Some(DeviceOs::WatchOs));
+    assert_eq!(dev("SIM-VISION-1").form_factor, Some(FormFactor::Vision));
+    assert_eq!(dev("SIM-VISION-1").device_os, Some(DeviceOs::VisionOs));
+    assert_eq!(dev("SIM-TV-NORT").form_factor, Some(FormFactor::Tv));
+    assert_eq!(dev("SIM-TV-NORT").device_os, Some(DeviceOs::TvOs));
+    assert_eq!(dev("SIM-WATCH-NORT").form_factor, Some(FormFactor::Watch));
+    assert_eq!(dev("SIM-WATCH-NORT").device_os, Some(DeviceOs::WatchOs));
+    assert_eq!(dev("SIM-VISION-NORT").form_factor, Some(FormFactor::Vision));
+    assert_eq!(dev("SIM-VISION-NORT").device_os, Some(DeviceOs::VisionOs));
+}
+
+#[test]
+fn live_action_events_omit_unknown_screen_dimensions_until_snapshot_exists() {
+    use crate::backend::active_screen_size;
+    use crate::live::{execute_live_action_on_engine, LiveAction};
+    use lusor_drivers::interact::{InteractEngine, Point, Target};
+    use lusor_drivers::uiautomator::ScreenSize;
+
+    let mut engine = InteractEngine::new(MockBackend::sample_android());
+
+    assert!(active_screen_size(&engine).is_none());
+
+    let tap_out = execute_live_action_on_engine(
+        &mut engine,
+        &LiveAction::Tap {
+            target: Target::Coords(Point { x: 700, y: 1200 }),
+        },
+    )
+    .expect("coord tap");
+    let tap_ev = tap_out.event.expect("tap event");
+    assert_eq!(tap_ev.screen_width, None);
+    assert_eq!(tap_ev.screen_height, None);
+    let tap_json = serde_json::to_value(&tap_ev).expect("serialize tap");
+    assert!(tap_json.get("screenWidth").is_none());
+    assert!(tap_json.get("screenHeight").is_none());
+
+    let swipe_out = execute_live_action_on_engine(
+        &mut engine,
+        &LiveAction::SwipeCoords {
+            start: Point { x: 700, y: 2000 },
+            end: Point { x: 700, y: 600 },
+            duration_ms: 300,
+        },
+    )
+    .expect("coord swipe");
+    let swipe_ev = swipe_out.event.expect("swipe event");
+    assert_eq!(swipe_ev.screen_width, None);
+    assert_eq!(swipe_ev.screen_height, None);
+
+    let _ = execute_engine_snapshot(&mut engine, false).expect("snapshot");
+    assert_eq!(
+        active_screen_size(&engine),
+        Some(ScreenSize::new(1080, 2400))
+    );
+
+    let sized_tap = execute_live_action_on_engine(
+        &mut engine,
+        &LiveAction::Tap {
+            target: Target::Coords(Point { x: 250, y: 250 }),
+        },
+    )
+    .expect("sized tap");
+    let sized_ev = sized_tap.event.expect("sized tap event");
+    assert_eq!(sized_ev.screen_width, Some(1080));
+    assert_eq!(sized_ev.screen_height, Some(2400));
+}
+
+#[test]
+fn live_events_lock_serializes_concurrent_compaction_and_refuses_symlinks() {
+    use crate::live::{
+        append_live_event_to_dir, live_event_file_path, live_event_lock_path,
+        read_live_events_from_dir, LiveActionEvent, LiveEventsLock, MAX_LIVE_EVENT_LINES,
+    };
+    use lusor_drivers::interact::Point;
+    use std::sync::{Arc, Barrier};
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let events_dir = tmp.path().join("live-events");
+    let device_id = "emulator-5554";
+    let jsonl_path = live_event_file_path(&events_dir, Platform::Android, device_id);
+
+    let threads = 4usize;
+    let per_thread = 60usize;
+    let barrier = Arc::new(Barrier::new(threads));
+    let mut handles = Vec::with_capacity(threads);
+    for t in 0..threads {
+        let dir = events_dir.clone();
+        let b = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            b.wait();
+            for i in 0..per_thread {
+                let label = format!("t{t}-ev{i:03}-{}", "x".repeat(64));
+                let ev = LiveActionEvent::tap(
+                    if t % 2 == 0 { "cli" } else { "live" },
+                    label,
+                    Point {
+                        x: i32::try_from(t * 100 + i).unwrap_or(0),
+                        y: 500,
+                    },
+                    None,
+                );
+                append_live_event_to_dir(&dir, Platform::Android, device_id, &ev)
+                    .expect("concurrent append");
+            }
+        }));
+    }
+    for h in handles {
+        h.join().expect("writer thread");
+    }
+
+    assert!(live_event_lock_path(&jsonl_path).is_file());
+    let raw = std::fs::read_to_string(&jsonl_path).expect("read jsonl");
+    assert!(!raw.is_empty());
+    for line in raw.lines() {
+        let parsed: LiveActionEvent = serde_json::from_str(line).expect("valid event line");
+        assert!(!parsed.id.is_empty());
+    }
+    let retained = read_live_events_from_dir(&events_dir, Platform::Android, device_id);
+    assert!(!retained.is_empty());
+    assert!(retained.len() <= MAX_LIVE_EVENT_LINES);
+
+    let guard = LiveEventsLock::acquire_with_timeout(&jsonl_path, Duration::from_secs(1))
+        .expect("acquire lock");
+    let busy = LiveEventsLock::acquire_with_timeout(&jsonl_path, Duration::from_millis(30))
+        .expect_err("second acquire must time out");
+    assert_eq!(busy.code, "busy");
+    drop(guard);
+    let _reacquired = LiveEventsLock::acquire_with_timeout(&jsonl_path, Duration::from_secs(1))
+        .expect("reacquire after drop");
+
+    #[cfg(unix)]
+    {
+        let sym_dir = tmp.path().join("sym-events");
+        std::fs::create_dir_all(&sym_dir).expect("mkdir sym_dir");
+        let target_file = tmp.path().join("outside.txt");
+        std::fs::write(&target_file, "outside").expect("write target");
+        let sym_jsonl = live_event_file_path(&sym_dir, Platform::Android, "dev-sym");
+        let sym_lock = live_event_lock_path(&sym_jsonl);
+        std::os::unix::fs::symlink(&target_file, &sym_lock).expect("symlink lock");
+        let err = append_live_event_to_dir(
+            &sym_dir,
+            Platform::Android,
+            "dev-sym",
+            &LiveActionEvent::banner("cli", "press", "press home"),
+        )
+        .expect_err("symlink lock must fail");
+        assert_eq!(err.code, "unsafe_path");
+    }
+}
+
+#[test]
+fn live_open_action_labels_redact_url_userinfo_query_and_fragment() {
+    use crate::live::{execute_live_action_on_engine, format_open_action_label, LiveAction};
+    use lusor_drivers::interact::InteractEngine;
+
+    assert_eq!(
+        format_open_action_label("https://example.com/auth?token=secret"),
+        "open https://example.com/auth"
+    );
+    assert_eq!(
+        format_open_action_label("https://user:pass@example.com:8443/login?code=123#done"),
+        "open https://example.com:8443/login"
+    );
+    assert_eq!(
+        format_open_action_label("myapp://oauth/callback?code=abc&state=xyz#top"),
+        "open myapp://oauth/callback"
+    );
+    assert_eq!(
+        format_open_action_label("https://token@example.com?secret=1#frag"),
+        "open https://example.com"
+    );
+    assert_eq!(
+        format_open_action_label("mailto:alice@example.com?subject=Reset&body=otp999"),
+        "open mailto:alice@example.com"
+    );
+    assert_eq!(
+        format_open_action_label("com.apple.Preferences"),
+        "open com.apple.Preferences"
+    );
+
+    let mut engine = InteractEngine::new(MockBackend::sample_android());
+    let out = execute_live_action_on_engine(
+        &mut engine,
+        &LiveAction::Open {
+            target: "https://alice:topsecret@example.com/auth?token=tok_12345#frag".to_string(),
+        },
+    )
+    .expect("open url");
+    let ev = out.event.expect("open event");
+    assert_eq!(ev.label, "open https://example.com/auth");
+    assert!(!ev.label.contains("topsecret"));
+    assert!(!ev.label.contains("tok_12345"));
+    assert!(!ev.label.contains("frag"));
+}
+
+#[test]
+fn live_open_action_labels_redact_non_authority_uris_with_nested_urls() {
+    use crate::live::format_open_action_label;
+
+    let mailto =
+        format_open_action_label("mailto:user@example.com?body=https://secret.example/tok#frag");
+    assert_eq!(mailto, "open mailto:user@example.com");
+    assert!(!mailto.contains("secret.example"));
+    assert!(!mailto.contains("tok"));
+
+    let sms = format_open_action_label(
+        "sms:+15551234567?body=https://token.example/reset?code=otp987#done",
+    );
+    assert_eq!(sms, "open sms:+15551234567");
+    assert!(!sms.contains("token.example"));
+    assert!(!sms.contains("otp987"));
+
+    let mailto_upper = format_open_action_label(
+        "MAILTO:alice@example.com?body=https://user:pass@secret.example/tok",
+    );
+    assert_eq!(mailto_upper, "open MAILTO:alice@example.com");
+    assert!(!mailto_upper.contains("secret.example"));
+
+    let sms_fragment = format_open_action_label("sms:+15551234567#https://secret.example/frag");
+    assert_eq!(sms_fragment, "open sms:+15551234567");
+    assert!(!sms_fragment.contains("secret.example"));
+}
+
+#[test]
+fn live_ui_stop_handler_stays_retryable_until_confirmed() {
+    use crate::live::{LiveServer, LiveServerConfig};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    let server = LiveServer::bind(
+        MockLiveDevice::sample_android(Arc::new(Mutex::new(Vec::new()))),
+        LiveServerConfig {
+            port: None,
+            interval_ms: 250,
+            read_only: false,
+        },
+    )
+    .expect("bind live server");
+    let port = server.info().port;
+    let token = server.info().token.clone();
+    let handle = thread::spawn(move || server.serve());
+
+    let (st, _, html_bytes) = send_raw_http(
+        port,
+        &format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    );
+    assert_eq!(st, 200);
+    let html = String::from_utf8(html_bytes).expect("utf8 html");
+    assert!(html.contains("let stopInFlight = false;"));
+    assert!(html.contains("if (!resp.ok || !data || data.ok !== true || data.stopped !== true)"));
+    assert!(html.contains("Retry Stop."));
+    assert!(html.contains("if (!stopped) {\n        stopBtn.disabled = false;"));
+    let stop_fn_start = html
+        .find("async function stopLiveView()")
+        .expect("stopLiveView fn");
+    let stop_fn_body = &html[stop_fn_start..stop_fn_start + 1200];
+    let fetch_pos = stop_fn_body.find("fetch(\"/stop\"").expect("fetch /stop");
+    let stopped_true_pos = stop_fn_body
+        .find("stopped = true;")
+        .expect("stopped = true");
+    assert!(
+        stopped_true_pos > fetch_pos,
+        "stopLiveView must only set stopped = true after /stop confirmation"
+    );
+
+    let (st, _, _) = send_raw_http(
+        port,
+        &format!(
+            "POST /stop HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Phone-Live-Token: {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(st, 200);
+    handle.join().expect("server exits cleanly");
 }

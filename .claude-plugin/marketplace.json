@@ -1,0 +1,15 @@
+{
+  "name": "phone-cli",
+  "owner": {
+    "name": "Lusor",
+    "url": "https://lusor.ai"
+  },
+  "plugins": [
+    {
+      "name": "phone-cli",
+      "source": "./packaging/claude-plugin",
+      "description": "Control real iPhones, Android phones, and simulators from Claude Code via phone-cli MCP, started with npx.",
+      "version": "0.6.0"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # Contributing to phone-cli
 
-`github.com/lusor-ai/phone-cli` is the single pull request home for the Rust `phone` CLI and MCP server, mobile app skills under `skills/`, sanitized app maps under `app_maps/`, and documentation under `docs/`. `github.com/lusor-ai/skills` is a read-only mirror synced automatically from this catalog, and `browseapps.sh` renders interactive visual App Maps and verified guides from the same files.
+`github.com/lusor-ai/phone-cli` is the pull request home for the Rust `phone` CLI, platform drivers, MCP server, sanitized app maps under `app_maps/`, and documentation under `docs/`. Until the app skills catalog cutover completes, mobile app skill pull requests go to [github.com/lusor-ai/lusor](https://github.com/lusor-ai/lusor) (`skills-unverified/<app>/SKILL.md` for new skills and hiring challenges, and `skills/<app>/` for verified updates). `browseapps.sh` renders interactive visual App Maps and verified guides from the catalog.
 
 ## Contributor License Agreement
 
@@ -22,10 +22,12 @@ cargo test -p phone-cli
 
 Include a short note in your pull request describing the real device or emulator and OS version you tested against. Remember that local phone control supports iPhone over USB, Wi-Fi, Tailscale, isolated WebDriverAgent tunnels (`--wda-url`), and iOS Simulators, and Android over Wi-Fi (`adb connect` and Wireless Debugging), USB `adb`, and Android Emulators.
 
-### 2. App skills (`skills/<app>/SKILL.md`)
+### 2. Mobile app skills (transition routing)
 
-Add reusable, deterministic playbooks for mobile apps under `skills/<app>/SKILL.md` (with optional `references/*.md` files when needed).
+Until the app skills catalog cutover completes, open mobile app skill pull requests on [github.com/lusor-ai/lusor](https://github.com/lusor-ai/lusor) following [lusor-ai/lusor CONTRIBUTING.md#app-skills](https://github.com/lusor-ai/lusor/blob/main/CONTRIBUTING.md#app-skills):
 
+- **New app skills and hiring challenges.** Submit under `skills-unverified/<app>/SKILL.md` in `github.com/lusor-ai/lusor`.
+- **Verified updates to existing app skills.** Submit under `skills/<app>/` in `github.com/lusor-ai/lusor` (with optional `references/*.md` files when needed).
 - Write clear, concise steps that work with `phone snapshot`, `phone tap`, `phone type`, `phone scroll`, and `phone press`.
 - Never include personal account credentials, emails, phone numbers, session IDs, or private tokens.
 - Note the app version, platform (`ios` or `android`), and device or emulator used to verify the skill.

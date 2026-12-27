@@ -18,8 +18,8 @@ use url::Url;
 
 use crate::backend::{
     attach_device_aliases, attach_snapshot_screenshot, finalize_screenshot_output,
-    format_devices_compact, is_url_target, scroll_points_for_direction, swipe_points_for_direction,
-    UnifiedDevice,
+    format_devices_compact, format_devices_markdown, is_url_target, scroll_points_for_direction,
+    swipe_points_for_direction, UnifiedDevice,
 };
 use crate::cli::{
     CdpAction, Direction, GlobalOptions, OutputFormat, SnapshotScreenshotSpec, SwipeSpec, TapSpec,
@@ -248,6 +248,8 @@ pub fn fetch_cloud_devices(cfg: &CloudConfig) -> Result<Vec<UnifiedDevice>, CliE
             UnifiedDevice {
                 id: d.id,
                 platform,
+                form_factor: None,
+                device_os: None,
                 state,
                 transport: d.tier.or_else(|| Some("cloud".to_string())),
                 name: d.name.clone(),
@@ -280,7 +282,10 @@ pub fn run_cloud_devices(global: &GlobalOptions) -> Result<CommandOutput, CliErr
     }
     let registry = load_default_device_registry_best_effort();
     attach_device_aliases(&mut devices, &registry);
-    let text = format_devices_compact(&devices);
+    let text = match global.output_format() {
+        OutputFormat::Markdown => format_devices_markdown(&devices),
+        OutputFormat::Compact | OutputFormat::Json => format_devices_compact(&devices),
+    };
     Ok(CommandOutput::ok(
         text,
         json!({
@@ -395,10 +400,16 @@ pub fn build_cloud_press_action(key: &str) -> Result<Value, CliError> {
         "volume-up" => Ok(json!({ "type": "key", "keyCode": 24 })),
         "volume-down" => Ok(json!({ "type": "key", "keyCode": 25 })),
         "power" => Ok(json!({ "type": "key", "keyCode": 26 })),
-        other => Err(CliError::bad_request(
-            "unsupported_key",
-            format!("unsupported cloud key \"{other}\""),
-        )),
+        other => {
+            if let Some(code) = lusor_drivers::adb::android_keycode_for_name(other) {
+                Ok(json!({ "type": "key", "keyCode": code }))
+            } else {
+                Err(CliError::bad_request(
+                    "unsupported_key",
+                    format!("unsupported cloud key \"{other}\""),
+                ))
+            }
+        }
     }
 }
 

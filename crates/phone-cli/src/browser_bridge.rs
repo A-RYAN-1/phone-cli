@@ -597,6 +597,16 @@ fn handle_connection(mut stream: TcpStream, state: &BridgeState) {
         return;
     }
 
+    // INVARIANT: every HTTP and WebSocket endpoint rejects unexpected/cross-origin Origin headers.
+    if !is_allowed_ws_origin(req.headers.get("origin").map(String::as_str)) {
+        write_http_json(
+            &mut stream,
+            "403 Forbidden",
+            &json!({ "error": "forbidden_origin" }),
+        );
+        return;
+    }
+
     if req.method != "GET" {
         write_http_json(
             &mut stream,

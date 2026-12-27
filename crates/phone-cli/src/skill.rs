@@ -5,6 +5,8 @@
 //! the binary. Installing always writes `SKILL.md` and all companion docs
 //! (`onboarding.md`, `install.md`, `setup-prompt.md`).
 
+use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -111,6 +113,111 @@ pub(crate) fn load_skill_markdown_from(
     }
 }
 
+const USER_AGENT_ROOTS: &[(&str, &str, &str)] = &[
+    ("claude", ".claude", ".claude/skills/phone/SKILL.md"),
+    ("codex", ".codex", ".codex/skills/phone/SKILL.md"),
+    ("cursor", ".cursor", ".cursor/skills/phone/SKILL.md"),
+    ("gemini", ".gemini", ".gemini/skills/phone/SKILL.md"),
+    ("openclaw", ".openclaw", ".openclaw/skills/phone/SKILL.md"),
+    ("hermes", ".hermes", ".hermes/skills/phone/SKILL.md"),
+    ("pi", ".pi/agent", ".pi/agent/skills/phone/SKILL.md"),
+    ("agents", ".agents", ".agents/skills/phone/SKILL.md"),
+];
+
+const PROJECT_AGENT_ROOTS: &[(&str, &str, &str)] = &[
+    ("claude", ".claude", ".claude/skills/phone/SKILL.md"),
+    ("codex", ".codex", ".codex/skills/phone/SKILL.md"),
+    ("cursor", ".cursor", ".cursor/skills/phone/SKILL.md"),
+    ("gemini", ".gemini", ".gemini/skills/phone/SKILL.md"),
+    ("openclaw", ".openclaw", ".openclaw/skills/phone/SKILL.md"),
+    ("hermes", ".hermes", ".hermes/skills/phone/SKILL.md"),
+    ("pi", ".pi", ".pi/skills/phone/SKILL.md"),
+    ("agents", ".agents", ".agents/skills/phone/SKILL.md"),
+];
+
+/// Single resolved destination for `phone skill install`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillInstallTarget {
+    /// Detected or explicitly selected agent label (`claude`, `codex`, `gemini`, `agents`, ...).
+    pub agent: Option<&'static str>,
+    /// Target `SKILL.md` file path.
+    pub path: PathBuf,
+}
+
+/// Full destination set returned by [`resolve_install_targets`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedInstallTargets {
+    /// Deduplicated list of skill bundle destinations to install into.
+    pub targets: Vec<SkillInstallTarget>,
+    /// `true` when destinations were auto-detected from existing agent directories on disk.
+    pub auto_detected: bool,
+}
+
+fn target_dir_to_skill_path(raw_target: &str) -> PathBuf {
+    let base = PathBuf::from(raw_target);
+    if base.file_name().is_some_and(|n| n == "phone") {
+        base.join("SKILL.md")
+    } else {
+        base.join("phone").join("SKILL.md")
+    }
+}
+
+fn scope_root(scope: SkillScope) -> Result<PathBuf, CliError> {
+    match scope {
+        SkillScope::User => std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                CliError::runtime("io_error", "HOME directory is not set; pass --target <dir>")
+            }),
+        SkillScope::Project => std::env::current_dir().map_err(|err| {
+            CliError::runtime(
+                "io_error",
+                format!("failed to read current directory: {err}"),
+            )
+        }),
+    }
+}
+
+fn agent_rel_skill_path(agent: Option<SkillAgent>, scope: SkillScope) -> &'static Path {
+    match (agent, scope) {
+        (Some(SkillAgent::Claude), _) => Path::new(".claude/skills/phone/SKILL.md"),
+        (Some(SkillAgent::Codex), _) => Path::new(".codex/skills/phone/SKILL.md"),
+        (Some(SkillAgent::Cursor), _) => Path::new(".cursor/skills/phone/SKILL.md"),
+        (Some(SkillAgent::Gemini), _) => Path::new(".gemini/skills/phone/SKILL.md"),
+        (Some(SkillAgent::OpenClaw), _) => Path::new(".openclaw/skills/phone/SKILL.md"),
+        (Some(SkillAgent::Hermes), _) => Path::new(".hermes/skills/phone/SKILL.md"),
+        (Some(SkillAgent::Pi), SkillScope::User) => Path::new(".pi/agent/skills/phone/SKILL.md"),
+        (Some(SkillAgent::Pi), SkillScope::Project) => Path::new(".pi/skills/phone/SKILL.md"),
+        (None, _) => Path::new(".agents/skills/phone/SKILL.md"),
+    }
+}
+
+fn canonical_dedup_key(path: &Path) -> PathBuf {
+    let mut tail = Vec::new();
+    let mut cur = path;
+    loop {
+        if let Ok(canon) = fs::canonicalize(cur) {
+            let mut key = canon;
+            for part in tail.into_iter().rev() {
+                key.push(part);
+            }
+            return key;
+        }
+        let Some(name) = cur.file_name() else {
+            return path.to_path_buf();
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            return path.to_path_buf();
+        };
+        if parent.as_os_str().is_empty() {
+            return path.to_path_buf();
+        }
+        cur = parent;
+    }
+}
+
 /// Resolves the target `SKILL.md` destination path for `phone skill install`.
 ///
 /// # Errors
@@ -122,40 +229,102 @@ pub fn resolve_install_path(
     target: Option<&str>,
 ) -> Result<PathBuf, CliError> {
     if let Some(raw_target) = target {
-        let base = PathBuf::from(raw_target);
-        if base.file_name().is_some_and(|n| n == "phone") {
-            return Ok(base.join("SKILL.md"));
-        }
-        return Ok(base.join("phone").join("SKILL.md"));
+        return Ok(target_dir_to_skill_path(raw_target));
     }
 
-    let root = match scope {
-        SkillScope::User => std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
-            .ok_or_else(|| {
-                CliError::runtime("io_error", "HOME directory is not set; pass --target <dir>")
-            })?,
-        SkillScope::Project => std::env::current_dir().map_err(|err| {
-            CliError::runtime(
-                "io_error",
-                format!("failed to read current directory: {err}"),
-            )
-        })?,
+    let root = scope_root(scope)?;
+    Ok(root.join(agent_rel_skill_path(agent, scope)))
+}
+
+/// Resolves one or more `SKILL.md` destinations for `phone skill install`.
+///
+/// When both `agent` and `target` are `None`, scans existing agent root directories under the
+/// selected `scope` (`~/.claude`, `~/.codex`, `~/.cursor`, `~/.gemini`, `~/.openclaw`,
+/// `~/.hermes`, `~/.pi/agent` or `.pi`, and `~/.agents`) and returns every detected destination
+/// deduplicated. If none exist, falls back to `.agents/skills/phone/SKILL.md`.
+///
+/// # Errors
+///
+/// Returns [`CliError`] if the user's home directory or current working directory cannot be read.
+pub fn resolve_install_targets(
+    agent: Option<SkillAgent>,
+    scope: SkillScope,
+    target: Option<&str>,
+) -> Result<ResolvedInstallTargets, CliError> {
+    if let Some(raw_target) = target {
+        return Ok(ResolvedInstallTargets {
+            targets: vec![SkillInstallTarget {
+                agent: agent.map(SkillAgent::as_str),
+                path: target_dir_to_skill_path(raw_target),
+            }],
+            auto_detected: false,
+        });
+    }
+
+    let root = scope_root(scope)?;
+    Ok(resolve_install_targets_in_root(agent, scope, None, &root))
+}
+
+pub(crate) fn resolve_install_targets_in_root(
+    agent: Option<SkillAgent>,
+    scope: SkillScope,
+    target: Option<&str>,
+    root: &Path,
+) -> ResolvedInstallTargets {
+    if let Some(raw_target) = target {
+        return ResolvedInstallTargets {
+            targets: vec![SkillInstallTarget {
+                agent: agent.map(SkillAgent::as_str),
+                path: target_dir_to_skill_path(raw_target),
+            }],
+            auto_detected: false,
+        };
+    }
+
+    if let Some(explicit) = agent {
+        return ResolvedInstallTargets {
+            targets: vec![SkillInstallTarget {
+                agent: Some(explicit.as_str()),
+                path: root.join(agent_rel_skill_path(Some(explicit), scope)),
+            }],
+            auto_detected: false,
+        };
+    }
+
+    let candidates = match scope {
+        SkillScope::User => USER_AGENT_ROOTS,
+        SkillScope::Project => PROJECT_AGENT_ROOTS,
     };
 
-    let rel: &Path = match (agent, scope) {
-        (Some(SkillAgent::Claude), _) => Path::new(".claude/skills/phone/SKILL.md"),
-        (Some(SkillAgent::Codex), _) => Path::new(".codex/skills/phone/SKILL.md"),
-        (Some(SkillAgent::Cursor), _) => Path::new(".cursor/skills/phone/SKILL.md"),
-        (Some(SkillAgent::OpenClaw), _) => Path::new(".openclaw/skills/phone/SKILL.md"),
-        (Some(SkillAgent::Hermes), _) => Path::new(".hermes/skills/phone/SKILL.md"),
-        (Some(SkillAgent::Pi), SkillScope::User) => Path::new(".pi/agent/skills/phone/SKILL.md"),
-        (Some(SkillAgent::Pi), SkillScope::Project) => Path::new(".pi/skills/phone/SKILL.md"),
-        (None, _) => Path::new(".agents/skills/phone/SKILL.md"),
-    };
+    let mut targets = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    for &(label, root_rel, skill_rel) in candidates {
+        if root.join(root_rel).is_dir() {
+            let dest = root.join(skill_rel);
+            let dedup_key = canonical_dedup_key(&dest);
+            if seen.insert(dedup_key) {
+                targets.push(SkillInstallTarget {
+                    agent: Some(label),
+                    path: dest,
+                });
+            }
+        }
+    }
 
-    Ok(root.join(rel))
+    if !targets.is_empty() {
+        return ResolvedInstallTargets {
+            targets,
+            auto_detected: true,
+        };
+    }
+
+    ResolvedInstallTargets {
+        targets: vec![SkillInstallTarget {
+            agent: None,
+            path: root.join(agent_rel_skill_path(None, scope)),
+        }],
+        auto_detected: false,
+    }
 }
 
 fn is_same_file(a: &Path, b: &Path) -> bool {
@@ -275,20 +444,50 @@ pub fn run_skill(action: &SkillAction) -> Result<CommandOutput, CliError> {
             scope,
             target,
         } => {
-            let dest = resolve_install_path(*agent, *scope, target.as_deref())?;
-            let installed =
-                write_skill_bundle(&dest, &loaded.content, loaded.source_dir.as_deref())?;
-            let path_str = dest.display().to_string();
-            let file_strings: Vec<String> =
-                installed.iter().map(|p| p.display().to_string()).collect();
+            let resolved = resolve_install_targets(*agent, *scope, target.as_deref())?;
+            let mut paths: Vec<String> = Vec::with_capacity(resolved.targets.len());
+            let mut agents: Vec<&'static str> = Vec::new();
+            let mut file_strings: Vec<String> = Vec::new();
+
+            for install_target in &resolved.targets {
+                let installed = write_skill_bundle(
+                    &install_target.path,
+                    &loaded.content,
+                    loaded.source_dir.as_deref(),
+                )?;
+                paths.push(install_target.path.display().to_string());
+                if let Some(a) = install_target.agent {
+                    agents.push(a);
+                }
+                file_strings.extend(installed.iter().map(|p| p.display().to_string()));
+            }
+
+            let first_path = paths.first().cloned().unwrap_or_default();
+            let text = if resolved.targets.len() == 1 {
+                format!("ok: installed phone skill to {first_path}")
+            } else {
+                let mut out = format!(
+                    "ok: installed phone skill to {} agent directories:",
+                    resolved.targets.len()
+                );
+                for (install_target, path_str) in resolved.targets.iter().zip(paths.iter()) {
+                    let label = install_target.agent.unwrap_or("default");
+                    let _ = write!(out, "\n  {label}: {path_str}");
+                }
+                out
+            };
+
             Ok(CommandOutput::ok(
-                format!("ok: installed phone skill to {path_str}"),
+                text,
                 json!({
                     "action": "install",
                     "source": loaded.source,
                     "agent": agent.map(SkillAgent::as_str),
+                    "agents": agents,
+                    "autoDetected": resolved.auto_detected,
                     "scope": scope.as_str(),
-                    "path": path_str,
+                    "path": first_path,
+                    "paths": paths,
                     "files": file_strings,
                 }),
             ))

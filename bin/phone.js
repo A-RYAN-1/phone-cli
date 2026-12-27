@@ -8,36 +8,50 @@ const os = require("node:os");
 const path = require("node:path");
 
 const pkg = require("../package.json");
-const VERSION = process.env.PHONE_CLI_VERSION || pkg.version || "0.5.0";
+const RAW_VERSION_OVERRIDE =
+  process.env.PHONE_CLI_VERSION && process.env.PHONE_CLI_VERSION.trim();
+const RAW_BASE_URL_OVERRIDE =
+  process.env.PHONE_CLI_BASE_URL && process.env.PHONE_CLI_BASE_URL.trim();
+const VERSION = RAW_VERSION_OVERRIDE || pkg.version || "0.6.0";
 const REPO_BASE =
-  process.env.PHONE_CLI_BASE_URL ||
+  RAW_BASE_URL_OVERRIDE ||
   "https://github.com/lusor-ai/phone-cli/releases/download";
+const HAS_CUSTOM_RELEASE_OVERRIDE = Boolean(
+  RAW_VERSION_OVERRIDE || RAW_BASE_URL_OVERRIDE,
+);
+const SOURCE_BUILD_CMD =
+  "git clone https://github.com/lusor-ai/phone-cli && cd phone-cli/crates && cargo build --release -p phone-cli";
 
 const TARGET_MAP = {
   "darwin-arm64": {
     triple: "aarch64-apple-darwin",
     ext: "tar.gz",
     bin: "phone",
+    prebuilt: true,
   },
   "darwin-x64": {
     triple: "x86_64-apple-darwin",
     ext: "tar.gz",
     bin: "phone",
+    prebuilt: true,
   },
   "linux-x64": {
     triple: "x86_64-unknown-linux-gnu",
     ext: "tar.gz",
     bin: "phone",
+    prebuilt: true,
   },
   "linux-arm64": {
     triple: "aarch64-unknown-linux-gnu",
     ext: "tar.gz",
     bin: "phone",
+    prebuilt: false,
   },
   "win32-x64": {
     triple: "x86_64-pc-windows-msvc",
     ext: "zip",
     bin: "phone.exe",
+    prebuilt: false,
   },
 };
 
@@ -147,6 +161,11 @@ async function ensureDownloadedBinary(target) {
   }
 
   const tag = VERSION.startsWith("v") ? VERSION : `v${VERSION}`;
+  if (!target.prebuilt && !HAS_CUSTOM_RELEASE_OVERRIDE) {
+    throw new Error(
+      `No prebuilt ${tag} binary archive is published for ${target.key} (${target.triple}). Build from source with Rust:\n  ${SOURCE_BUILD_CMD}\nThen run the binary directly or set PHONE_CLI_BIN to its path.`,
+    );
+  }
   const archiveName = `phone-cli-${tag}-${target.triple}.${target.ext}`;
   const baseUrl = REPO_BASE.replace(/\/+$/, "");
   const archiveUrl = `${baseUrl}/${tag}/${archiveName}`;

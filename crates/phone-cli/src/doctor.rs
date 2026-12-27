@@ -5,7 +5,9 @@
 
 use std::fmt::Write as _;
 
-use lusor_drivers::adb::{adb_recovery_steps, AdbClient, AdbError};
+use lusor_drivers::adb::{
+    adb_recovery_steps, classify_apple_device, AdbClient, AdbError, DeviceOs, FormFactor,
+};
 use lusor_drivers::wda::WdaStatus;
 use lusor_ios_native::same_udid;
 use serde::Serialize;
@@ -21,6 +23,10 @@ use crate::ios_native::{
     WdaIosAdapter,
 };
 use crate::output::{CliError, CommandOutput, EXIT_OK, EXIT_RUNTIME};
+use crate::vphone::{
+    discover_vphone_devices, probe_vphone_endpoint, resolve_explicit_vphone_endpoint,
+    validate_vphone_http_url, VPHONE_API_URL_ENV,
+};
 use crate::wda::{list_active_managed_wda, list_booted_simulators, SimulatorDevice};
 
 /// Status of an individual diagnostic check.
@@ -83,7 +89,12 @@ pub fn run_doctor(global: &GlobalOptions, target: DoctorTarget) -> Result<Comman
     }
 
     if check_ios {
-        let (ok, ios_checks) = run_ios_checks(global.wda_url.as_deref(), global.device.as_deref())?;
+        let (ok, ios_checks) = run_ios_checks(
+            global.wda_url.as_deref(),
+            global.vphone_sock.as_deref(),
+            global.vphone_url.as_deref(),
+            global.device.as_deref(),
+        )?;
         ios_ready = ok;
         checks.extend(ios_checks);
     }
@@ -115,7 +126,7 @@ pub fn run_doctor(global: &GlobalOptions, target: DoctorTarget) -> Result<Comman
     } else if check_cloud {
         format!("Lusor Cloud is not ready. Get an API key at {CLOUD_SIGNUP_URL}")
     } else {
-        "No ready local phone found. Connect an iPhone (USB, Wi-Fi, Tailscale, or WDA tunnel) or Android (Wi-Fi, USB, or emulator), or use --cloud."
+        "No ready local phone found. Connect an iPhone (USB, Wi-Fi, Tailscale, or WDA tunnel), start a local vphone-cli 3.x virtual device, connect Android (Wi-Fi, USB, or emulator), or use --cloud."
             .to_string()
     };
 
@@ -165,14 +176,46 @@ fn run_android_checks() -> (bool, Vec<DoctorCheck>) {
         return (false, checks);
     }
 
-    match AdbClient::global().list_devices() {
+    match AdbClient::global().list_devices_detailed() {
         Ok(devices) => {
-            let ready_count = devices.iter().filter(|d| d.state.is_authorized()).count();
+            let ready: Vec<_> = devices.iter().filter(|d| d.state.is_authorized()).collect();
+            let ready_count = ready.len();
             if ready_count > 0 {
+                let labels: Vec<String> = ready
+                    .iter()
+                    .take(3)
+                    .filter_map(|d| {
+                        let name = d
+                            .model
+                            .as_deref()
+                            .or(d.device.as_deref())
+                            .unwrap_or(&d.serial);
+                        match (d.form_factor, d.device_os) {
+                            (Some(ff), Some(os)) => Some(format!("{name} [{ff}/{os}]")),
+                            (Some(ff), None) => Some(format!("{name} [{ff}]")),
+                            (None, Some(os)) => Some(format!("{name} [{os}]")),
+                            (None, None) => None,
+                        }
+                    })
+                    .collect();
+                let detail = if labels.is_empty() {
+                    format!("{ready_count} authorized Android device(s) connected")
+                } else {
+                    let suffix = if ready_count > 3 {
+                        format!(", +{} more", ready_count - 3)
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "{ready_count} authorized Android device(s) connected ({}{})",
+                        labels.join(", "),
+                        suffix
+                    )
+                };
                 checks.push(DoctorCheck {
                     id: "android.devices".to_string(),
                     status: CheckStatus::Ok,
-                    detail: format!("{ready_count} authorized Android device(s) connected"),
+                    detail,
                     fix: None,
                 });
                 (true, checks)
@@ -283,10 +326,16 @@ pub fn build_simulator_doctor_check(
 
 fn run_ios_checks(
     explicit_wda: Option<&str>,
+    explicit_vphone_sock: Option<&str>,
+    explicit_vphone_url: Option<&str>,
     explicit_device: Option<&str>,
 ) -> Result<(bool, Vec<DoctorCheck>), CliError> {
     let mut checks = Vec::new();
     let mut ios_ready = false;
+
+    let explicit_vphone =
+        resolve_explicit_vphone_endpoint(explicit_vphone_sock, explicit_vphone_url)
+            .map_err(|e| CliError::bad_request("bad_request", e))?;
 
     let resolved_device = match explicit_device {
         Some(raw) => Some(resolve_local_device_id(
@@ -378,7 +427,121 @@ fn run_ios_checks(
         checks.push(sim_check);
     }
 
+    let (vphone_ready, vphone_checks) = run_vphone_doctor_checks(explicit_vphone.as_ref());
+    if vphone_ready {
+        ios_ready = true;
+    }
+    checks.extend(vphone_checks);
+
     Ok((ios_ready, checks))
+}
+
+fn classify_vphone_info(info: &crate::vphone::VphoneDeviceInfo) -> (FormFactor, DeviceOs) {
+    classify_apple_device(
+        info.model.as_deref(),
+        info.device_type.as_deref(),
+        None,
+        info.name.as_deref().or(info.vm_name.as_deref()),
+    )
+    .unwrap_or((FormFactor::Phone, DeviceOs::Ios))
+}
+
+fn run_vphone_doctor_checks(
+    explicit_vphone: Option<&crate::vphone::VphoneEndpoint>,
+) -> (bool, Vec<DoctorCheck>) {
+    let mut checks = Vec::new();
+    if let Some(endpoint) = explicit_vphone {
+        return match probe_vphone_endpoint(endpoint, None) {
+            Ok(info) => {
+                let label = info
+                    .name
+                    .as_deref()
+                    .or(info.vm_name.as_deref())
+                    .unwrap_or(&info.id);
+                let (ff, os) = classify_vphone_info(&info);
+                checks.push(DoctorCheck {
+                    id: "ios.vphone".to_string(),
+                    status: CheckStatus::Ok,
+                    detail: format!(
+                        "local vphone ready: {} ({}, [{ff}/{os}], {})",
+                        label,
+                        info.id,
+                        info.transport()
+                    ),
+                    fix: None,
+                });
+                (true, checks)
+            }
+            Err(err) => {
+                checks.push(DoctorCheck {
+                    id: "ios.vphone".to_string(),
+                    status: CheckStatus::Fail,
+                    detail: format!("vphone endpoint {} failed: {err}", endpoint.display_target()),
+                    fix: Some(
+                        "Ensure the local vphone-cli 3.x VM is running and its socket or loopback HTTP API is active."
+                            .to_string(),
+                    ),
+                });
+                (false, checks)
+            }
+        };
+    }
+
+    if let Ok(raw_env_url) = std::env::var(VPHONE_API_URL_ENV) {
+        let trimmed = raw_env_url.trim();
+        if !trimmed.is_empty() {
+            if let Err(err) = validate_vphone_http_url(trimmed) {
+                checks.push(DoctorCheck {
+                    id: "ios.vphone".to_string(),
+                    status: CheckStatus::Fail,
+                    detail: format!("{VPHONE_API_URL_ENV} rejected: {err}"),
+                    fix: Some(
+                        "Point VPHONE_API_URL to a loopback http://127.0.0.1:<port> endpoint."
+                            .to_string(),
+                    ),
+                });
+            }
+        }
+    }
+    let vphones = discover_vphone_devices();
+    if vphones.is_empty() {
+        return (false, checks);
+    }
+
+    let labels: Vec<String> = vphones
+        .iter()
+        .take(3)
+        .map(|v| {
+            let display = v.name.as_deref().unwrap_or(&v.id);
+            let (ff, os) = classify_vphone_info(v);
+            if let Some(ver) = v.ios_version.as_deref() {
+                format!(
+                    "{display} ({} {ver}, {ff}, {})",
+                    os.display_label(),
+                    v.transport()
+                )
+            } else {
+                format!("{display} ([{ff}/{os}], {})", v.transport())
+            }
+        })
+        .collect();
+    let suffix = if vphones.len() > 3 {
+        format!(", +{} more", vphones.len() - 3)
+    } else {
+        String::new()
+    };
+    checks.push(DoctorCheck {
+        id: "ios.vphone".to_string(),
+        status: CheckStatus::Ok,
+        detail: format!(
+            "{} local vphone-cli 3.x device(s) ready ({}{})",
+            vphones.len(),
+            labels.join(", "),
+            suffix
+        ),
+        fix: None,
+    });
+    (true, checks)
 }
 
 fn run_cloud_checks() -> Result<(bool, Vec<DoctorCheck>), CliError> {

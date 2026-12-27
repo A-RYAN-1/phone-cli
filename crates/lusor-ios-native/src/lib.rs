@@ -372,6 +372,7 @@ async fn summarize_device(dev: UsbmuxdDevice) -> DeviceSummary {
                     .ok()
                     .and_then(|v| v.as_boolean());
             }
+            let _ = ld.shutdown().await;
 
             Ok(DeviceSummary {
                 udid: dev.udid.clone(),
@@ -554,6 +555,8 @@ pub async fn enable_wifi_connections(udid: &str) -> Result<WifiEnableReport> {
                 }
             };
 
+            let _ = ld.shutdown().await;
+
             Ok(WifiEnableReport {
                 udid: dev.udid.clone(),
                 wifi_connections: true,
@@ -710,6 +713,7 @@ pub async fn start_usbmux_forward(
                                             "usbmuxd forward {local_addr} -> {remote_port} ended: {err}"
                                         );
                                     }
+                                    let _ = tokio::io::AsyncWriteExt::shutdown(&mut phone).await;
                                 }
                                 Err(err) => {
                                     log::debug!(
@@ -1018,6 +1022,7 @@ pub async fn probe(udid: Option<&str>) -> Result<LockdownProbe> {
 pub(crate) async fn read_probe(dev: &UsbmuxdDevice) -> Result<LockdownProbe> {
     let mut ld = lockdown(dev).await?;
     let v = ld.get_value(None, None).await.map_err(tx("get_value"))?;
+    let _ = ld.shutdown().await;
     Ok(LockdownProbe {
         udid: dev.udid.clone(),
         ios_version: plist_str(&v, "ProductVersion"),
@@ -1046,6 +1051,7 @@ pub async fn passcode_protected(udid: &str) -> Result<Option<bool>> {
                 .get_value(Some("PasswordProtected"), None)
                 .await
                 .map_err(tx("get_value PasswordProtected"))?;
+            let _ = ld.shutdown().await;
             Ok(v.as_boolean())
         }),
     )
@@ -1116,6 +1122,7 @@ pub(crate) async fn trusted_read_device<S: PairingStore>(
                 .await
                 .ok()
                 .and_then(|v| v.as_boolean());
+            let _ = ld.shutdown().await;
             Ok(Some(TrustedRead {
                 name,
                 developer_mode,
@@ -1163,6 +1170,7 @@ pub async fn developer_mode(udid: &str, action: DeveloperModeAction) -> Result<(
                 DeveloperModeAction::Enable => amfi.enable_developer_mode().await,
                 DeveloperModeAction::Accept => amfi.accept_developer_mode().await,
             };
+            let _ = amfi.shutdown().await;
             sent.map_err(|e| {
                 let text = format!("{e:?}");
                 if text.to_ascii_lowercase().contains("passcode") {
@@ -1265,7 +1273,9 @@ async fn connect_network<S: PairingStore>(
         let mut ld = LockdownClient::connect_rsd(tcp, hs)
             .await
             .map_err(tx("lockdown over RSD"))?;
-        lockdown_info(&mut ld).await
+        let info = lockdown_info(&mut ld).await;
+        let _ = ld.shutdown().await;
+        info
     })
     .await?;
     if ios_major(&phone.ios_version) < 27 {
@@ -1511,7 +1521,9 @@ pub(crate) fn plist_str(v: &plist::Value, key: &str) -> String {
 async fn session_info(dev: &UsbmuxdDevice, pf: &PairingFile) -> Result<PhoneInfo> {
     let mut ld = lockdown(dev).await?;
     ld.start_session(pf).await.map_err(tx("start_session"))?;
-    lockdown_info(&mut ld).await
+    let info = lockdown_info(&mut ld).await;
+    let _ = ld.shutdown().await;
+    info
 }
 
 /// Identity, Developer Mode and screen size from a lockdown that answers
@@ -1616,6 +1628,7 @@ async fn rebuild(udid: &str, pf: &PairingFile) -> Result<(Conn, String)> {
             let mut c = quiet(async {
                 let mut ld = lockdown(&dev).await?;
                 ld.start_session(pf).await.map_err(tx("start_session"))?;
+                let _ = ld.shutdown().await;
                 tunnel(&dev, pf).await
             })
             .await?;
@@ -3220,5 +3233,61 @@ mod tests {
         assert_eq!(deduped.len(), 1);
         assert_eq!(deduped[0].device_id, 2);
         assert!(matches!(deduped[0].connection_type, Connection::Usb));
+    }
+
+    #[test]
+    fn pairing_file_accepts_missing_wifi_mac_address() {
+        let plist_bytes = br#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>DeviceCertificate</key><data>ZGV2aWNl</data>
+    <key>HostPrivateKey</key><data>aG9zdGtleQ==</data>
+    <key>HostCertificate</key><data>aG9zdGNlcnQ=</data>
+    <key>RootPrivateKey</key><data>cm9vdGtleQ==</data>
+    <key>RootCertificate</key><data>cm9vdGNlcnQ=</data>
+    <key>SystemBUID</key><string>TEST-SYSTEM-BUID</string>
+    <key>HostID</key><string>TEST-HOST-ID</string>
+</dict>
+</plist>"#;
+        let pf = PairingFile::from_bytes(plist_bytes)
+            .expect("pairing file without WiFiMACAddress should parse");
+        assert_eq!(pf.wifi_mac_address, None);
+    }
+
+    #[test]
+    fn tss_add_ap_tags_includes_os_environment_and_manifest_properties() {
+        let mut info = plist::Dictionary::new();
+        info.insert(
+            "RequestManifestProperties".into(),
+            plist::Value::Array(vec![
+                plist::Value::String("CustomManifestKey".into()),
+                plist::Value::String("InfoOnlyKey".into()),
+            ]),
+        );
+        info.insert(
+            "InfoOnlyKey".into(),
+            plist::Value::String("from-info".into()),
+        );
+
+        let mut identity = plist::Dictionary::new();
+        identity.insert(
+            "Ap,OSEnvironment".into(),
+            plist::Value::String("prod".into()),
+        );
+        identity.insert(
+            "CustomManifestKey".into(),
+            plist::Value::String("from-identity".into()),
+        );
+        identity.insert("Info".into(), plist::Value::Dictionary(info));
+
+        let mut req = tss::TSSRequest::new();
+        req.add_ap_tags(&identity);
+        let xml = String::from_utf8(req.to_xml()).expect("valid utf8 plist");
+        assert!(xml.contains("Ap,OSEnvironment"));
+        assert!(xml.contains("CustomManifestKey"));
+        assert!(xml.contains("from-identity"));
+        assert!(xml.contains("InfoOnlyKey"));
+        assert!(xml.contains("from-info"));
     }
 }

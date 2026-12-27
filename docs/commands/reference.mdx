@@ -22,6 +22,8 @@ Every command can be invoked as `phone` or `phone-cli`. Global options are accep
 | `-d, --device <id>` | Target a specific Android serial, iOS UDID, or Lusor Cloud device ID. |
 | `--platform <ios\|android>` | Restrict device selection to `ios` (also accepts `iphone`) or `android`. |
 | `--wda-url <url>` | Connect to a WebDriverAgent endpoint over an isolated tunnel, USB `iproxy`, or iOS Simulator. |
+| `--vphone-sock <path>` | Connect directly to a local `vphone-cli` 3.x Unix socket (`vphone.sock`; env `VPHONE_SOCK`). |
+| `--vphone-url <url>` | Connect to a loopback-only `vphone-cli` 3.x HTTP API URL (`http://127.0.0.1:<port>`; env `VPHONE_API_URL` and optional `VPHONE_API_TOKEN`). Non-loopback hosts are rejected. |
 | `--cloud` | Run the command against Lusor Cloud Phones using `LUSOR_API_KEY`. |
 | `--session <name>`, `--id <name>` | Override the default per-device session stored in `~/.phone-cli/sessions/`. |
 | `--format <compact\|markdown\|json>` | Select output format (`compact`, `markdown`, `md`, or `json`; `phone map show` also accepts `mermaid`). Cannot be combined with `--json` unless `--format json` is passed. |
@@ -33,10 +35,11 @@ Every command can be invoked as `phone` or `phone-cli`. Global options are accep
 
 ### `phone devices`
 
-Lists connected local iPhones and Android devices, or workspace phones when `--cloud` is set. Takes no positional arguments.
+Lists connected local Apple devices (iPhones, iPads, Simulators, and `vphone-cli` 3.x virtual iOS, iPadOS, tvOS, watchOS, and visionOS guests), Android devices (phones, tablets, Android TV, Fire TV, and Wear OS), or workspace phones when `--cloud` is set. Compact, Markdown (`--format markdown`), and JSON (`--json`) output include optional `formFactor` (`phone`, `tablet`, `tv`, `watch`, `vision`, `foldable`, `desktop`) and `deviceOs` (`android`, `android-tv`, `fire-tv`, `wear-os`, `ios`, `ipados`, `tvos`, `watchos`, `visionos`) alongside `platform`.
 
 ```bash
 phone devices
+phone devices --format markdown
 phone devices --platform ios
 phone devices --cloud
 ```
@@ -162,30 +165,54 @@ phone scroll up --amount 0.4
 
 ### `phone press <key>`
 
-Sends a single hardware or navigation key.
+Sends a single hardware, keyboard, TV D-pad/media remote, or Wear OS / Watch key.
 
 | Canonical key | Accepted aliases | Platform notes |
 | --- | --- | --- |
-| `home` | `home` | iOS and Android |
+| `home` | `home` | iOS, `vphone`, and Android |
 | `back` | `back` | Android |
-| `enter` | `enter`, `return` | iOS and Android |
-| `backspace` | `backspace`, `delete`, `del` | iOS and Android |
-| `tab` | `tab` | iOS and Android |
-| `escape` | `escape`, `esc` | iOS and Android |
-| `up` | `up`, `arrow-up`, `arrow_up`, `arrowup` | iOS and Android |
-| `down` | `down`, `arrow-down`, `arrow_down`, `arrowdown` | iOS and Android |
-| `left` | `left`, `arrow-left`, `arrow_left`, `arrowleft` | iOS and Android |
-| `right` | `right`, `arrow-right`, `arrow_right`, `arrowright` | iOS and Android |
+| `enter` | `enter`, `return` | iOS, `vphone`, and Android |
+| `backspace` | `backspace`, `delete`, `del` | iOS, `vphone`, and Android |
+| `tab` | `tab` | iOS, `vphone`, and Android |
+| `escape` | `escape`, `esc` | iOS, `vphone`, and Android |
+| `up` | `up`, `arrow-up`, `arrow_up`, `arrowup`, `dpad_up`, `dpad-up` | iOS, `vphone`, and Android (D-pad up) |
+| `down` | `down`, `arrow-down`, `arrow_down`, `arrowdown`, `dpad_down`, `dpad-down` | iOS, `vphone`, and Android (D-pad down) |
+| `left` | `left`, `arrow-left`, `arrow_left`, `arrowleft`, `dpad_left`, `dpad-left` | iOS, `vphone`, and Android (D-pad left) |
+| `right` | `right`, `arrow-right`, `arrow_right`, `arrowright`, `dpad_right`, `dpad-right` | iOS, `vphone`, and Android (D-pad right) |
+| `dpad_center` | `dpad_center`, `dpad-center`, `dpadcenter`, `select`, `ok` | Android (`KEYCODE_DPAD_CENTER`), iOS, and `vphone` |
+| `menu` | `menu` | Android (`KEYCODE_MENU`) and `vphone` (`input.hid` Menu) |
+| `play_pause` | `play_pause`, `play-pause`, `playpause`, `media_play_pause` | Android (`KEYCODE_MEDIA_PLAY_PAUSE`) and `vphone` (`input.hid`) |
+| `media_play` | `media_play`, `media-play`, `play` | Android (`KEYCODE_MEDIA_PLAY`) and `vphone` (`input.hid`) |
+| `media_pause` | `media_pause`, `media-pause`, `pause` | Android (`KEYCODE_MEDIA_PAUSE`) and `vphone` (`input.hid`) |
+| `media_next` | `media_next`, `media-next`, `next` | Android (`KEYCODE_MEDIA_NEXT`) and `vphone` (`input.hid`) |
+| `media_prev` | `media_prev`, `media-prev`, `media_previous`, `prev`, `previous` | Android (`KEYCODE_MEDIA_PREVIOUS`) and `vphone` (`input.hid`) |
+| `rewind` | `rewind`, `media_rewind`, `media-rewind` | Android (`KEYCODE_MEDIA_REWIND`) and `vphone` (`input.hid`) |
+| `fast_forward` | `fast_forward`, `fast-forward`, `fastforward`, `ff`, `media_fast_forward` | Android (`KEYCODE_MEDIA_FAST_FORWARD`) and `vphone` (`input.hid`) |
+| `channel_up` | `channel_up`, `channel-up`, `ch_up`, `ch-up` | Android (`KEYCODE_CHANNEL_UP`) and `vphone` (`input.hid`) |
+| `channel_down` | `channel_down`, `channel-down`, `ch_down`, `ch-down` | Android (`KEYCODE_CHANNEL_DOWN`) and `vphone` (`input.hid`) |
+| `mute` | `mute`, `volume_mute`, `volume-mute` | Android (`KEYCODE_VOLUME_MUTE`) and `vphone` (`input.hid`) |
+| `captions` | `captions`, `cc`, `subtitles` | Android (`KEYCODE_CAPTIONS`) and `vphone` (`input.hid`) |
+| `guide` | `guide`, `tv_guide`, `tv-guide` | Android (`KEYCODE_GUIDE`) and `vphone` (`input.hid`) |
+| `info` | `info` | Android (`KEYCODE_INFO`) and `vphone` (`input.hid`) |
+| `stem_primary` | `stem_primary`, `stem-primary`, `crown`, `watch_button`, `watch-button` | Wear OS (`KEYCODE_STEM_PRIMARY`) and `vphone` (Crown/Home) |
+| `stem_1` | `stem_1`, `stem-1` | Wear OS (`KEYCODE_STEM_1`) and `vphone` (Side button) |
+| `stem_2` | `stem_2`, `stem-2` | Wear OS (`KEYCODE_STEM_2`) and `vphone` (`input.hid`) |
+| `stem_3` | `stem_3`, `stem-3` | Wear OS (`KEYCODE_STEM_3`) and `vphone` (`input.hid`) |
+| `sleep` | `sleep` | Android (`KEYCODE_SLEEP`) and `vphone` (`input.hid`) |
+| `wakeup` | `wakeup`, `wake_up`, `wake-up`, `wake` | Android (`KEYCODE_WAKEUP`) and `vphone` (`input.hid`) |
 | `recent` | `recent`, `recents`, `app_switcher`, `app-switcher` | Android |
-| `search` | `search` | iOS and Android |
-| `volume-up` | `volume-up`, `volume_up`, `vol-up`, `volup` | iOS and Android |
-| `volume-down` | `volume-down`, `volume_down`, `vol-down`, `voldown` | iOS and Android |
-| `power` | `power`, `lock` | iOS and Android |
+| `search` | `search` | iOS, `vphone`, and Android |
+| `volume-up` | `volume-up`, `volume_up`, `vol-up`, `volup` | iOS, `vphone`, and Android |
+| `volume-down` | `volume-down`, `volume_down`, `vol-down`, `voldown` | iOS, `vphone`, and Android |
+| `power` | `power`, `lock` | iOS, `vphone`, and Android |
 
 ```bash
 phone press home
 phone press back
-phone press enter
+phone press dpad_right
+phone press dpad_center
+phone press play_pause
+phone press stem_primary
 ```
 
 ### `phone open <app-or-url>`
@@ -207,12 +234,12 @@ Inspects mobile browser tabs and WebViews over Android Chrome DevTools Protocol 
 | Subcommand | `--port <n>` | `--tab <id-or-index>` | `--protocol <webkit\|cdp>` / `--cdp-compat` | Notes |
 | --- | --- | --- | --- | --- |
 | `tabs` | Yes (`1` to `65535`) | No | No | Lists inspectable browser and WebView tabs. |
-| `ws` | Yes (`1` to `65535`) | Yes | Yes | Prints or serves a loopback WebSocket endpoint (Android CDP, iOS 27+ WebKit Inspector bridge, or Cloud Android). Cannot combine `--protocol webkit` with `--cdp-compat`. |
+| `ws` | Yes (`1` to `65535`) | Yes | Yes | Locally, prints or serves a loopback WebSocket endpoint (Android CDP or the iOS 27+ WebKit Inspector bridge). With `--cloud --device <id>`, prints the hosted Cloud Android CDP WebSocket URL (not a loopback endpoint). Cannot combine `--protocol webkit` with `--cdp-compat`. |
 | `url [new-url]` | Yes (`1` to `65535`) | Yes | No | Reads the active tab URL, or navigates when `new-url` is passed. |
 | `eval <js>` | Yes (`1` to `65535`) | Yes | No | Evaluates a required JavaScript expression in the selected tab. |
 | `call <method> [params-json]` | Yes (`1` to `65535`) | Yes | No | Calls a raw JSON-RPC method with an optional JSON object parameter (defaults to `{}`). |
 
-In `--cloud` mode, only `phone --cloud --device <id> browser ws` (or `phone --cloud --device <id> cdp ws`) is supported for Cloud Android. `tabs`, `url`, `eval`, and `call` are local-only. See [Browser and CDP](/commands/browser) for full examples.
+In `--cloud` mode, only `phone --cloud --device <id> browser ws` (or `phone --cloud --device <id> cdp ws`) is supported for Cloud Android, returning the hosted Cloud Android CDP WebSocket URL (`/v1/devices/<id>/browser/cdp`, authenticated with `Authorization: Bearer $LUSOR_API_KEY`) rather than a local loopback endpoint. `tabs`, `url`, `eval`, and `call` are local-only. See [Browser and CDP](/commands/browser) for full examples.
 
 ## App maps, local walking, and Live View
 
@@ -261,13 +288,15 @@ phone walk --resume /tmp/walk.checkpoint.json --out /tmp/app-map.json
 
 ### `phone live`
 
-Serves a self-contained browser Live View bound strictly to `127.0.0.1` for a connected local iPhone or Android phone, with interactive element overlays (`seq` and `e0..eN`), per-launch CSRF token and loopback `Host` and `Origin` checks, and copyable shell-quoted `phone` commands for every action. Local-only (rejects `--cloud`; use the hosted Cloud Live View in the Lusor dashboard for Cloud Phones).
+Serves a self-contained browser Live View bound strictly to `127.0.0.1` for a connected local iPhone or Android phone, with interactive element overlays (`seq` and `e0..eN`), browser-only visual action overlays (animated tap rings, directional swipe trails, and a top action banner for both browser clicks and external local CLI or MCP actions targeting the same device, while device screenshots remain clean), a one-click Stop button (`POST /stop`), per-launch CSRF token and loopback `Host` and `Origin` checks, and copyable shell-quoted `phone` commands for every action. Local-only (rejects `--cloud`; use the hosted Cloud Live View in the Lusor dashboard for Cloud Phones).
+
+Local CLI and MCP actions record lightweight, bounded, private (`0700`/`0600`) per-device JSONL action events under `~/.phone-cli/live-events/` (overrideable via `PHONE_CLI_LIVE_EVENTS_DIR`) served on authenticated `GET /events`. Event logging is best-effort and never blocks or fails a device action.
 
 Options:
 
 - `--port <0..65535>`: Loopback port to bind (`0` or omitted binds an ephemeral port).
 - `--interval-ms <100..10000>`: Frame and snapshot polling interval in milliseconds (default `500`).
-- `--read-only`: Disable interactive control endpoints (`POST /action` always returns `403`).
+- `--read-only`: Disable interactive control endpoints (`POST /action` always returns `403`; `GET /events` and `POST /stop` remain available with valid loopback auth).
 - `--open`: Open the loopback Live View URL in your default browser after startup.
 
 ```bash
@@ -327,17 +356,21 @@ phone watch ./recording --ocr byok --byok-url https://your-endpoint.example/v1 -
 
 ### `phone skill [show|install]`
 
-Prints or installs all 4 bundled `phone-cli` agent skill files (`SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`). Omitting the subcommand defaults to `show`.
+`phone skill show` prints the selected `SKILL.md` content only (omitting the subcommand defaults to `show`). `phone skill install` embeds and installs all 4 bundled `phone-cli` agent skill files (`SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`) into one or more target skill directories.
 
-- `--agent <claude|codex|cursor|openclaw|hermes|pi>`: Select a coding agent destination (valid with `install` only). For Claude Code, always pass `--agent claude`. Omitting `--agent` writes `.agents/skills/phone/SKILL.md`, which Claude Code does not discover automatically.
+When neither `--agent` nor `--target`/`--dir` is passed, `phone skill install` scans existing agent root directories for the selected `--scope` (`.claude`, `.codex`, `.cursor`, `.gemini`, `.openclaw`, `.hermes`, `.pi/agent` for `user` or `.pi` for `project`, and `.agents`), installs the full bundle into every detected agent directory (deduplicated), and reports every installed path. If none exist yet, it falls back to `.agents/skills/phone/SKILL.md`.
+
+- `--agent <claude|codex|cursor|gemini|openclaw|hermes|pi>`: Select one coding agent destination (valid with `install` only).
 - `--scope <user|project>`: Install into your home directory (`user`, default) or current workspace (`project`).
-- `--target <dir>`: Install into an explicit directory (valid with `install` only).
+- `--target <dir>`, `--dir <dir>`: Install into an explicit directory (valid with `install` only).
 
 ```bash
 phone skill show
+phone skill install
 phone skill install --agent claude --scope user
 phone skill install --agent codex --scope user
-phone skill install --target ./custom-skills
+phone skill install --agent gemini --scope user
+phone skill install --dir ./custom-skills
 ```
 
 ### `phone mcp`

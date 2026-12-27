@@ -267,7 +267,10 @@ pub fn is_element_interactive(el: &InteractElement) -> bool {
     {
         return true;
     }
-    el.checked == Some(true) || el.selected == Some(true) || el.range.is_some()
+    el.checked == Some(true)
+        || el.selected == Some(true)
+        || el.focused == Some(true)
+        || el.range.is_some()
 }
 
 /// Extracts per-element native interactivity flags when `screen.formatted` carries a 1-to-1
@@ -415,6 +418,9 @@ pub fn format_snapshot_compact(screen: &SnapshotScreen, interactive_only: bool) 
         if el.disabled == Some(true) {
             out.push_str(" disabled");
         }
+        if el.focused == Some(true) {
+            out.push_str(" [focused]");
+        }
         shown += 1;
     }
 
@@ -497,8 +503,10 @@ fn append_markdown_element(
         .as_deref()
         .map(trim_js_whitespace)
         .filter(|s| !s.is_empty());
-    let has_state =
-        el.checked == Some(true) || el.selected == Some(true) || el.disabled == Some(true);
+    let has_state = el.checked == Some(true)
+        || el.selected == Some(true)
+        || el.disabled == Some(true)
+        || el.focused == Some(true);
 
     if !interactive && text.is_none() && desc.is_none() && val.is_none() && !has_state {
         return false;
@@ -576,6 +584,9 @@ fn append_markdown_element(
     }
     if el.disabled == Some(true) {
         out.push_str(" `[disabled]`");
+    }
+    if el.focused == Some(true) {
+        out.push_str(" `[focused]`");
     }
     true
 }
@@ -659,6 +670,9 @@ fn element_to_json(el: &InteractElement, idx: usize) -> Value {
     }
     if let Some(d) = el.disabled {
         obj.insert("disabled".to_string(), json!(d));
+    }
+    if let Some(f) = el.focused {
+        obj.insert("focused".to_string(), json!(f));
     }
     Value::Object(obj)
 }

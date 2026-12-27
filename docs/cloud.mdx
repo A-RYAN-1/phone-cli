@@ -1,9 +1,9 @@
 ---
 title: "Lusor Cloud Phones"
-description: "Run phone-cli commands and phone mcp against hosted Lusor Cloud iPhones and Cloud Androids using the optional --cloud flag and LUSOR_API_KEY."
+description: "Run phone-cli commands and phone mcp against hosted Lusor Cloud iPhones and Cloud Androids using --cloud and LUSOR_API_KEY, or connect directly over Streamable HTTP + OAuth 2.1 at https://mcp.phone-cli.dev/mcp."
 ---
 
-Local mode runs on your own iPhone, Android device, or emulator with no account and no model key. When you need unattended runs, clean wipes between jobs, or parallel hosted phones, pass `--cloud` to run the same `phone` CLI commands and `phone mcp` tools against [Lusor Cloud](https://lusor.ai).
+Local mode runs on your own iPhone, Android device, or emulator with no account and no model key. When you need unattended runs, clean wipes between jobs, or parallel hosted phones, pass `--cloud` to run the same `phone` CLI commands and `phone mcp` tools against [Lusor Cloud](https://lusor.ai), or connect remote MCP clients directly to `https://mcp.phone-cli.dev/mcp` with zero local CLI install.
 
 ## Authenticate with `LUSOR_API_KEY`
 
@@ -46,16 +46,35 @@ phone --cloud --device "$DEVICE_ID" cdp ws
 
 The command returns the Cloud Android CDP WebSocket URL (`/v1/devices/<id>/browser/cdp`). Connect your CDP client with `Authorization: Bearer $LUSOR_API_KEY`. Local-only browser subcommands (`tabs`, `url`, `eval`, and `call`) and local-only capture or analysis commands (`map record`, `walk`, `live`, `record`, and `watch`) are not available in `--cloud` mode. Use the hosted Cloud Live View in the Lusor dashboard for Cloud Phones.
 
-## Cloud MCP server
+## Cloud MCP options
 
-Start the stdio MCP server targeting your Lusor Cloud workspace phones:
+### Hosted remote MCP (`https://mcp.phone-cli.dev/mcp`)
+
+Connect remote MCP clients such as ChatGPT, Codex, Perplexity, Claude Remote Connectors, and Cursor directly to `https://mcp.phone-cli.dev/mcp` over Streamable HTTP + OAuth 2.1 (Dynamic Client Registration and PKCE S256) with zero local CLI installation:
+
+```json
+{
+  "mcpServers": {
+    "phone-cli": {
+      "type": "http",
+      "url": "https://mcp.phone-cli.dev/mcp"
+    }
+  }
+}
+```
+
+The hosted endpoint exposes 10 deterministic `phone_*` tools (`phone_devices`, `phone_doctor`, `phone_snapshot`, `phone_screenshot`, `phone_tap`, `phone_type`, `phone_swipe`, `phone_scroll`, `phone_press`, and `phone_open`) over your authenticated Lusor workspace devices. When a screen lacks a native accessibility tree, Lusor's hosted AI vision service (operated by Lusor, Inc.) parses the screenshot into labeled UI elements.
+
+### Local stdio MCP with `--cloud`
+
+If you already run `phone-cli` locally, start the stdio MCP server (15 tools returned by `tools/list`, 16 accepted names counting the `phone_cdp` alias) targeting your Lusor Cloud workspace phones:
 
 ```bash
 export LUSOR_API_KEY="lusor_..."
 phone mcp --cloud
 ```
 
-Or configure your MCP client with `npx`:
+Or configure your local MCP client with `npx`:
 
 ```json
 {
@@ -67,6 +86,8 @@ Or configure your MCP client with `npx`:
   }
 }
 ```
+
+Without `--cloud`, local `phone mcp` reads local device accessibility trees with zero cloud calls. See [MCP and agent skills](/agents/mcp-and-skills) for full client configs and a comparison table.
 
 ## Learn more about Lusor Cloud
 

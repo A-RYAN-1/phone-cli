@@ -6,12 +6,12 @@
 //! atomic rename, and refuse symbolic links along ancestors and target paths.
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use lusor_ios_native::same_udid;
 use serde::{Deserialize, Serialize};
@@ -30,10 +30,6 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 const MAX_AUTO_FILE_SUFFIX: u32 = 1000;
 const REGISTRY_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const REGISTRY_LOCK_RETRY_DELAY: Duration = Duration::from_millis(10);
-#[cfg(target_os = "linux")]
-const STALE_REGISTRY_LOCK_GRACE: Duration = Duration::from_secs(5);
-#[cfg(not(target_os = "linux"))]
-const STALE_REGISTRY_LOCK_GRACE: Duration = Duration::from_secs(30);
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
 const fn is_false(v: &bool) -> bool {
@@ -1010,20 +1006,90 @@ pub fn save_default_device_registry(registry: &DeviceRegistry) -> Result<(), Cli
     save_device_registry(&default_devices_file(), registry)
 }
 
-fn registry_lock_path(resolved_registry: &Path) -> PathBuf {
+pub(crate) fn registry_lock_path(resolved_registry: &Path) -> PathBuf {
     let mut lock_os = resolved_registry.as_os_str().to_os_string();
     lock_os.push(".lock");
     PathBuf::from(lock_os)
 }
 
+fn open_verified_lock_file(lock_path: &Path) -> Result<File, CliError> {
+    if let Some(meta) = check_not_symlink(lock_path, "devices lock")? {
+        if !meta.is_file() {
+            return Err(CliError::bad_request(
+                "unsafe_path",
+                format!(
+                    "devices lock is not a regular file: {}",
+                    lock_path.display()
+                ),
+            ));
+        }
+    }
+
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+
+    let file = opts.open(lock_path).map_err(|err| {
+        CliError::runtime("io_error", format!("failed to open devices lock: {err}"))
+    })?;
+
+    let file_meta = file.metadata().map_err(|err| {
+        CliError::runtime("io_error", format!("failed to inspect devices lock: {err}"))
+    })?;
+    if !file_meta.is_file() {
+        return Err(CliError::bad_request(
+            "unsafe_path",
+            format!(
+                "devices lock is not a regular file: {}",
+                lock_path.display()
+            ),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let path_meta = fs::symlink_metadata(lock_path).map_err(|err| {
+            CliError::bad_request(
+                "unsafe_path",
+                format!("devices lock changed during open: {err}"),
+            )
+        })?;
+        if path_meta.file_type().is_symlink()
+            || !path_meta.is_file()
+            || path_meta.dev() != file_meta.dev()
+            || path_meta.ino() != file_meta.ino()
+        {
+            return Err(CliError::bad_request(
+                "unsafe_path",
+                format!(
+                    "devices lock target changed during open: {}",
+                    lock_path.display()
+                ),
+            ));
+        }
+    }
+    Ok(file)
+}
+
 #[derive(Debug)]
-struct DeviceRegistryLock {
-    path: PathBuf,
-    payload: String,
+pub(crate) struct DeviceRegistryLock {
+    // INVARIANT: holding the open file descriptor retains the OS advisory lock; never unlink the lockfile.
+    _file: File,
 }
 
 impl DeviceRegistryLock {
-    fn acquire(registry_path: &Path) -> Result<Self, CliError> {
+    pub(crate) fn acquire(registry_path: &Path) -> Result<Self, CliError> {
+        Self::acquire_with_timeout(registry_path, REGISTRY_LOCK_TIMEOUT)
+    }
+
+    pub(crate) fn acquire_with_timeout(
+        registry_path: &Path,
+        timeout: Duration,
+    ) -> Result<Self, CliError> {
         let resolved = resolve_path(registry_path);
         check_no_symlink_components(&resolved, "devices file")?;
 
@@ -1042,56 +1108,20 @@ impl DeviceRegistryLock {
         ensure_private_parent_dir(parent)?;
 
         let lock_path = registry_lock_path(&resolved);
-        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let payload = format!("{}:{seq}:{nanos:x}\n", std::process::id());
-        let deadline = Instant::now() + REGISTRY_LOCK_TIMEOUT;
+        let mut file = open_verified_lock_file(&lock_path)?;
 
+        let deadline = Instant::now() + timeout;
         loop {
-            if let Some(meta) = check_not_symlink(&lock_path, "devices lock")? {
-                if !meta.is_file() {
-                    return Err(CliError::bad_request(
-                        "unsafe_path",
-                        format!(
-                            "devices lock is not a regular file: {}",
-                            lock_path.display()
-                        ),
-                    ));
+            match file.try_lock() {
+                Ok(()) => {
+                    let _ = file
+                        .set_len(0)
+                        .and_then(|()| file.seek(SeekFrom::Start(0)))
+                        .and_then(|_| writeln!(file, "{}", std::process::id()))
+                        .and_then(|()| file.flush());
+                    return Ok(Self { _file: file });
                 }
-            }
-
-            let mut opts = OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-
-            match opts.open(&lock_path) {
-                Ok(mut file) => {
-                    if let Err(err) = file
-                        .write_all(payload.as_bytes())
-                        .and_then(|()| file.flush())
-                    {
-                        drop(file);
-                        let _ = fs::remove_file(&lock_path);
-                        return Err(CliError::runtime(
-                            "io_error",
-                            format!("failed to write devices lock: {err}"),
-                        ));
-                    }
-                    return Ok(Self {
-                        path: lock_path,
-                        payload,
-                    });
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if try_reclaim_stale_registry_lock(&lock_path) {
-                        continue;
-                    }
+                Err(TryLockError::WouldBlock) => {
                     if Instant::now() >= deadline {
                         return Err(CliError::runtime(
                             "busy",
@@ -1103,7 +1133,7 @@ impl DeviceRegistryLock {
                     }
                     thread::sleep(REGISTRY_LOCK_RETRY_DELAY);
                 }
-                Err(err) => {
+                Err(TryLockError::Error(err)) => {
                     return Err(CliError::runtime(
                         "io_error",
                         format!("failed to acquire devices lock: {err}"),
@@ -1112,54 +1142,6 @@ impl DeviceRegistryLock {
             }
         }
     }
-}
-
-impl Drop for DeviceRegistryLock {
-    fn drop(&mut self) {
-        if fs::symlink_metadata(&self.path).is_ok_and(|m| m.is_file())
-            && fs::read_to_string(&self.path).is_ok_and(|raw| raw == self.payload)
-        {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-}
-
-fn try_reclaim_stale_registry_lock(lock_path: &Path) -> bool {
-    let Ok(meta) = fs::symlink_metadata(lock_path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    let Ok(modified) = meta.modified() else {
-        return false;
-    };
-    let Ok(age) = SystemTime::now().duration_since(modified) else {
-        return false;
-    };
-    if age < STALE_REGISTRY_LOCK_GRACE {
-        return false;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let Ok(raw) = fs::read_to_string(lock_path) else {
-            return false;
-        };
-        let Some(pid_str) = raw.trim().split(':').next() else {
-            return false;
-        };
-        let Ok(holder_pid) = pid_str.parse::<u32>() else {
-            return false;
-        };
-        if holder_pid == 0 || holder_pid == std::process::id() {
-            return false;
-        }
-        let proc_root = Path::new("/proc");
-        if !proc_root.is_dir() || proc_root.join(holder_pid.to_string()).exists() {
-            return false;
-        }
-    }
-    fs::remove_file(lock_path).is_ok()
 }
 
 /// Runs `mutate` on the device registry at `path` while holding an exclusive sibling

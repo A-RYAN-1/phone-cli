@@ -1,26 +1,30 @@
-//! Local loopback browser Live View (`phone live`) with element overlays and safe control.
+//! Local loopback browser Live View (`phone live`) with element overlays, action overlays, and safe control.
 //!
 //! Serves a self-contained HTML/CSS/JavaScript developer UI strictly on `127.0.0.1:<port>` with:
 //! - `GET /` (self-contained UI embedding a per-launch 256-bit CSRF token)
 //! - `GET /info` (device metadata, logical screen dimensions, polling interval, read-only state)
-//! - `GET /frame.png` (live raw PNG screenshot frames)
+//! - `GET /frame.png` (live raw PNG screenshot frames, always clean without overlays)
 //! - `GET /snapshot.json` (generational `seq` + `e0..eN` interactive bounding boxes in logical units)
+//! - `GET /events` (recent browser and local CLI/MCP action events for visual overlay rendering)
 //! - `POST /action` (tap, type, swipe, scroll, press, open with shell-quoted `phone` commands;
 //!   disabled when `--read-only` is active)
+//! - `POST /stop` (cleanly shuts down the Live View server)
 //!
 //! All API endpoints require a valid loopback `Host`, matching `Origin` / `Sec-Fetch-Site` when
 //! sent, and constant-time verified `X-Phone-Live-Token`. Device calls run serially on a single
 //! dedicated OS thread so native iOS runtimes and Android `adb` calls stay deadlock-free.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
-use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lusor_drivers::adb::{validate_open_url, validate_package_name, validate_text};
 use lusor_drivers::interact::{
@@ -29,20 +33,28 @@ use lusor_drivers::interact::{
 };
 use lusor_drivers::uiautomator::ScreenSize;
 use lusor_format::Platform;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::backend::{
-    active_or_default_screen, is_url_target, map_interact_error, open_local_live_device,
-    resolve_app_target, scroll_points_for_direction, single_quote_sh, swipe_points_for_direction,
+    active_or_default_screen, active_screen_size, is_url_target, map_interact_error,
+    open_local_live_device, resolve_app_target, scroll_points_for_direction, single_quote_sh,
+    swipe_points_for_direction,
 };
 use crate::browser_bridge::is_valid_loopback_host;
 use crate::cli::{normalize_press_key_name, Direction, GlobalOptions, LiveSpec, OutputFormat};
+use crate::device_aliases::{canonical_device_key, write_private_file_atomic};
 use crate::output::{
     is_snapshot_element_interactive, parse_formatted_interactivity, short_role, write_stderr_line,
     write_stdout_line, CliError, CommandOutput, EXIT_BAD_REQUEST,
 };
 
+/// Environment variable overriding `~/.phone-cli/live-events` for per-device action events.
+pub const LIVE_EVENTS_DIR_ENV: &str = "PHONE_CLI_LIVE_EVENTS_DIR";
+/// Maximum number of recent action events retained per device.
+pub const MAX_LIVE_EVENT_LINES: usize = 128;
+/// Maximum byte size of a per-device JSONL action event log before compaction (64 KiB).
+pub const MAX_LIVE_EVENT_FILE_BYTES: u64 = 64 * 1024;
 /// Default frame and snapshot polling interval in milliseconds.
 pub const DEFAULT_LIVE_INTERVAL_MS: u64 = 500;
 /// Minimum allowed `--interval-ms` value in milliseconds.
@@ -62,11 +74,719 @@ const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_READ_POLL_SLICE: Duration = Duration::from_millis(250);
 const BUSY_WRITE_TIMEOUT: Duration = Duration::from_millis(200);
 const DEVICE_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+const LIVE_EVENTS_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+const LIVE_EVENTS_LOCK_RETRY_DELAY: Duration = Duration::from_millis(5);
 const DEFAULT_SWIPE_DURATION_MS: u32 = 300;
 const DEFAULT_SCROLL_DURATION_MS: u32 = 350;
 const DEFAULT_SWIPE_AMOUNT: f64 = 0.65;
 const DEFAULT_SCROLL_AMOUNT: f64 = 0.6;
 const LIVE_CSP_HEADER: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src 'self'; frame-ancestors 'none'";
+const MAX_ACTION_LABEL_CHARS: usize = 96;
+static LIVE_EVENT_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Lightweight visual action event rendered as a browser-only overlay in `phone live`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveActionEvent {
+    /// Unique monotonic event identifier used for deduplication and `?since=` polling.
+    pub id: String,
+    /// Unix timestamp in milliseconds when the action ran.
+    pub ts_ms: u64,
+    /// Event origin (`"live"` for `POST /action`, `"cli"` for external local CLI/MCP commands).
+    pub source: String,
+    /// Short canonical action verb (`tap`, `type`, `swipe`, `scroll`, `press`, `open`).
+    pub action: String,
+    /// Concise banner text shown in the browser overlay.
+    pub label: String,
+    /// Logical tap X coordinate for `tap` or targeted `type`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<i32>,
+    /// Logical tap Y coordinate for `tap` or targeted `type`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<i32>,
+    /// Logical start X coordinate for `swipe` or `scroll`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x1: Option<i32>,
+    /// Logical start Y coordinate for `swipe` or `scroll`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y1: Option<i32>,
+    /// Logical end X coordinate for `swipe` or `scroll`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x2: Option<i32>,
+    /// Logical end Y coordinate for `swipe` or `scroll`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y2: Option<i32>,
+    /// Logical screen width observed when the action executed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_width: Option<u32>,
+    /// Logical screen height observed when the action executed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_height: Option<u32>,
+}
+
+fn now_unix_ms() -> u64 {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0u128, |d| d.as_millis());
+    u64::try_from(millis).unwrap_or(u64::MAX)
+}
+
+fn next_live_event_id(ts_ms: u64) -> String {
+    let seq = LIVE_EVENT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{ts_ms}-{}-{seq}", std::process::id())
+}
+
+/// Formats an `open` action banner label while redacting URL userinfo, query strings, and
+/// fragments so sensitive URL tokens are never persisted to local live-event logs.
+#[must_use]
+pub fn format_open_action_label(target: &str) -> String {
+    format!("open {}", redact_open_target_for_log(target))
+}
+
+fn is_rfc3986_scheme(scheme: &str) -> bool {
+    !scheme.is_empty()
+        && scheme.bytes().enumerate().all(|(i, b)| {
+            if i == 0 {
+                b.is_ascii_alphabetic()
+            } else {
+                b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')
+            }
+        })
+}
+
+fn redact_open_target_for_log(target: &str) -> String {
+    let trimmed = target.trim();
+    let Some((scheme, after_colon)) = trimmed.split_once(':') else {
+        return trimmed.to_string();
+    };
+    if !is_rfc3986_scheme(scheme) || after_colon.is_empty() {
+        return trimmed.to_string();
+    }
+    let without_fragment = after_colon
+        .split_once('#')
+        .map_or(after_colon, |(head, _)| head);
+    let without_query = without_fragment
+        .split_once('?')
+        .map_or(without_fragment, |(head, _)| head);
+    if let Some(authority_and_path) = without_query.strip_prefix("//") {
+        let (authority, path) = match authority_and_path.find('/') {
+            Some(idx) => (&authority_and_path[..idx], &authority_and_path[idx..]),
+            None => (authority_and_path, ""),
+        };
+        let host = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host_part)| host_part);
+        return format!("{scheme}://{host}{path}");
+    }
+    format!("{scheme}:{without_query}")
+}
+
+fn sanitize_event_label(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len().min(MAX_ACTION_LABEL_CHARS));
+    for ch in raw.chars() {
+        let safe = if ch.is_control() { ' ' } else { ch };
+        if cleaned.chars().count() >= MAX_ACTION_LABEL_CHARS {
+            cleaned.push_str("...");
+            break;
+        }
+        cleaned.push(safe);
+    }
+    cleaned.trim().to_string()
+}
+
+impl LiveActionEvent {
+    /// Creates a tap overlay event at logical coordinates `point`.
+    #[must_use]
+    pub fn tap(
+        source: &str,
+        label: impl AsRef<str>,
+        point: Point,
+        screen: Option<ScreenSize>,
+    ) -> Self {
+        let ts_ms = now_unix_ms();
+        Self {
+            id: next_live_event_id(ts_ms),
+            ts_ms,
+            source: source.to_string(),
+            action: "tap".to_string(),
+            label: sanitize_event_label(label.as_ref()),
+            x: Some(point.x),
+            y: Some(point.y),
+            x1: None,
+            y1: None,
+            x2: None,
+            y2: None,
+            screen_width: screen.filter(|s| s.width > 0).map(|s| s.width),
+            screen_height: screen.filter(|s| s.height > 0).map(|s| s.height),
+        }
+    }
+
+    /// Creates a type overlay event with optional resolved target coordinates.
+    #[must_use]
+    pub fn type_action(
+        source: &str,
+        label: impl AsRef<str>,
+        point: Option<Point>,
+        screen: Option<ScreenSize>,
+    ) -> Self {
+        let ts_ms = now_unix_ms();
+        Self {
+            id: next_live_event_id(ts_ms),
+            ts_ms,
+            source: source.to_string(),
+            action: "type".to_string(),
+            label: sanitize_event_label(label.as_ref()),
+            x: point.map(|p| p.x),
+            y: point.map(|p| p.y),
+            x1: None,
+            y1: None,
+            x2: None,
+            y2: None,
+            screen_width: screen.filter(|s| s.width > 0).map(|s| s.width),
+            screen_height: screen.filter(|s| s.height > 0).map(|s| s.height),
+        }
+    }
+
+    /// Creates a directional swipe or scroll trail event from `start` to `end`.
+    #[must_use]
+    pub fn gesture(
+        source: &str,
+        action: &str,
+        label: impl AsRef<str>,
+        start: Point,
+        end: Point,
+        screen: Option<ScreenSize>,
+    ) -> Self {
+        let ts_ms = now_unix_ms();
+        Self {
+            id: next_live_event_id(ts_ms),
+            ts_ms,
+            source: source.to_string(),
+            action: action.to_string(),
+            label: sanitize_event_label(label.as_ref()),
+            x: None,
+            y: None,
+            x1: Some(start.x),
+            y1: Some(start.y),
+            x2: Some(end.x),
+            y2: Some(end.y),
+            screen_width: screen.filter(|s| s.width > 0).map(|s| s.width),
+            screen_height: screen.filter(|s| s.height > 0).map(|s| s.height),
+        }
+    }
+
+    /// Creates a banner-only event (for `press` or `open`).
+    #[must_use]
+    pub fn banner(source: &str, action: &str, label: impl AsRef<str>) -> Self {
+        let ts_ms = now_unix_ms();
+        Self {
+            id: next_live_event_id(ts_ms),
+            ts_ms,
+            source: source.to_string(),
+            action: action.to_string(),
+            label: sanitize_event_label(label.as_ref()),
+            x: None,
+            y: None,
+            x1: None,
+            y1: None,
+            x2: None,
+            y2: None,
+            screen_width: None,
+            screen_height: None,
+        }
+    }
+}
+
+/// Resolves the directory used for per-device JSONL live action events
+/// (`PHONE_CLI_LIVE_EVENTS_DIR` or `~/.phone-cli/live-events`).
+#[must_use]
+pub fn default_live_events_dir() -> PathBuf {
+    if let Ok(override_dir) = std::env::var(LIVE_EVENTS_DIR_ENV) {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return resolve_live_events_path(Path::new(trimmed));
+        }
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map_or_else(
+            || std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            PathBuf::from,
+        );
+    home.join(".phone-cli").join("live-events")
+}
+
+fn resolve_live_events_path(raw: &Path) -> PathBuf {
+    if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        std::env::current_dir().map_or_else(|_| raw.to_path_buf(), |cwd| cwd.join(raw))
+    }
+}
+
+/// Computes the deterministic per-device JSONL event log path inside `dir`.
+#[must_use]
+pub fn live_event_file_path(dir: &Path, platform: Platform, device_id: &str) -> PathBuf {
+    let prefix = match platform {
+        Platform::Ios => "ios",
+        Platform::Android => "android",
+    };
+    let canonical = canonical_device_key(device_id);
+    let mut sanitized = String::with_capacity(canonical.len().min(48));
+    for b in canonical.bytes() {
+        if sanitized.len() >= 48 {
+            break;
+        }
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') {
+            sanitized.push(char::from(b));
+        } else {
+            sanitized.push('_');
+        }
+    }
+    let trimmed = sanitized.trim_matches('_');
+    let label = if trimmed.is_empty() {
+        "default"
+    } else {
+        trimmed
+    };
+    let digest = crate::map::sha256_digest(format!("{prefix}\0{canonical}").as_bytes());
+    let hash_hex = format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3]
+    );
+    dir.join(format!("{prefix}-{label}-{hash_hex}.jsonl"))
+}
+
+fn is_macos_system_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let expected = match path.to_str() {
+            Some("/var") => "private/var",
+            Some("/tmp") => "private/tmp",
+            Some("/etc") => "private/etc",
+            _ => return false,
+        };
+        fs::read_link(path).is_ok_and(|target| {
+            let s = target.to_string_lossy();
+            s == expected || s == format!("/{expected}")
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn check_no_event_symlink_components(path: &Path, label: &str) -> Result<(), CliError> {
+    let mut cur = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => cur.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => cur.push(".."),
+            Component::Normal(part) => {
+                cur.push(part);
+                match fs::symlink_metadata(&cur) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() && !is_macos_system_symlink(&cur) {
+                            return Err(CliError::bad_request(
+                                "unsafe_path",
+                                format!("refusing symbolic link at {label}: {}", cur.display()),
+                            ));
+                        }
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => break,
+                    Err(err) => {
+                        return Err(CliError::runtime(
+                            "io_error",
+                            format!("failed to inspect {label}: {err}"),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn set_private_mode(path: &Path, mode: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+        Ok(())
+    }
+}
+
+fn ensure_private_events_dir(dir: &Path) -> Result<PathBuf, CliError> {
+    let resolved = resolve_live_events_path(dir);
+    check_no_event_symlink_components(&resolved, "live events directory")?;
+    let mut missing = Vec::new();
+    let mut cur = resolved.clone();
+    while !cur.exists() {
+        missing.push(cur.clone());
+        if !cur.pop() {
+            break;
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(&cur) {
+        if meta.file_type().is_symlink() && !is_macos_system_symlink(&cur) {
+            return Err(CliError::bad_request(
+                "unsafe_path",
+                format!(
+                    "refusing symbolic link at live events ancestor: {}",
+                    cur.display()
+                ),
+            ));
+        }
+        if !meta.is_dir() {
+            return Err(CliError::bad_request(
+                "unsafe_path",
+                format!("live events ancestor is not a directory: {}", cur.display()),
+            ));
+        }
+    }
+    for to_create in missing.into_iter().rev() {
+        if let Ok(meta) = fs::symlink_metadata(&to_create) {
+            if meta.file_type().is_symlink() {
+                return Err(CliError::bad_request(
+                    "unsafe_path",
+                    format!(
+                        "refusing symbolic link at live events directory: {}",
+                        to_create.display()
+                    ),
+                ));
+            }
+        }
+        if let Err(err) = fs::create_dir(&to_create) {
+            if err.kind() != io::ErrorKind::AlreadyExists {
+                return Err(CliError::runtime(
+                    "io_error",
+                    format!("failed to create {}: {err}", to_create.display()),
+                ));
+            }
+        }
+        set_private_mode(&to_create, 0o700).map_err(|err| {
+            CliError::runtime(
+                "io_error",
+                format!("failed to set 0700 on {}: {err}", to_create.display()),
+            )
+        })?;
+    }
+    let meta = fs::symlink_metadata(&resolved).map_err(|err| {
+        CliError::runtime(
+            "io_error",
+            format!("failed to inspect {}: {err}", resolved.display()),
+        )
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(CliError::bad_request(
+            "unsafe_path",
+            format!(
+                "live events path must be a real directory: {}",
+                resolved.display()
+            ),
+        ));
+    }
+    set_private_mode(&resolved, 0o700).map_err(|err| {
+        CliError::runtime(
+            "io_error",
+            format!("failed to set 0700 on {}: {err}", resolved.display()),
+        )
+    })?;
+    Ok(resolved)
+}
+
+pub(crate) fn live_event_lock_path(jsonl_path: &Path) -> PathBuf {
+    let mut lock_os = jsonl_path.as_os_str().to_os_string();
+    lock_os.push(".lock");
+    PathBuf::from(lock_os)
+}
+
+fn open_verified_live_event_lock_file(lock_path: &Path) -> Result<File, CliError> {
+    match fs::symlink_metadata(lock_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(CliError::bad_request(
+                    "unsafe_path",
+                    format!(
+                        "refusing non-regular live events lock file: {}",
+                        lock_path.display()
+                    ),
+                ));
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(CliError::runtime(
+                "io_error",
+                format!("failed to inspect live events lock: {err}"),
+            ));
+        }
+    }
+
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+
+    let file = opts.open(lock_path).map_err(|err| {
+        CliError::runtime(
+            "io_error",
+            format!("failed to open live events lock: {err}"),
+        )
+    })?;
+
+    let file_meta = file.metadata().map_err(|err| {
+        CliError::runtime(
+            "io_error",
+            format!("failed to inspect live events lock: {err}"),
+        )
+    })?;
+    if !file_meta.is_file() {
+        return Err(CliError::bad_request(
+            "unsafe_path",
+            format!(
+                "live events lock is not a regular file: {}",
+                lock_path.display()
+            ),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let path_meta = fs::symlink_metadata(lock_path).map_err(|err| {
+            CliError::bad_request(
+                "unsafe_path",
+                format!("live events lock changed during open: {err}"),
+            )
+        })?;
+        if path_meta.file_type().is_symlink()
+            || !path_meta.is_file()
+            || path_meta.dev() != file_meta.dev()
+            || path_meta.ino() != file_meta.ino()
+        {
+            return Err(CliError::bad_request(
+                "unsafe_path",
+                format!(
+                    "live events lock target changed during open: {}",
+                    lock_path.display()
+                ),
+            ));
+        }
+    }
+    let _ = set_private_mode(lock_path, 0o600);
+    Ok(file)
+}
+
+#[derive(Debug)]
+pub(crate) struct LiveEventsLock {
+    // INVARIANT: holding the open file descriptor retains the OS advisory lock; never unlink the lockfile.
+    _file: File,
+}
+
+impl LiveEventsLock {
+    pub(crate) fn acquire(jsonl_path: &Path) -> Result<Self, CliError> {
+        Self::acquire_with_timeout(jsonl_path, LIVE_EVENTS_LOCK_TIMEOUT)
+    }
+
+    pub(crate) fn acquire_with_timeout(
+        jsonl_path: &Path,
+        timeout: Duration,
+    ) -> Result<Self, CliError> {
+        let lock_path = live_event_lock_path(jsonl_path);
+        let mut file = open_verified_live_event_lock_file(&lock_path)?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            match file.try_lock() {
+                Ok(()) => {
+                    let _ = file
+                        .set_len(0)
+                        .and_then(|()| file.seek(SeekFrom::Start(0)))
+                        .and_then(|_| writeln!(file, "{}", std::process::id()))
+                        .and_then(|()| file.flush());
+                    return Ok(Self { _file: file });
+                }
+                Err(TryLockError::WouldBlock) => {
+                    if Instant::now() >= deadline {
+                        return Err(CliError::runtime(
+                            "busy",
+                            format!(
+                                "live events lock {} is busy; retry shortly",
+                                lock_path.display()
+                            ),
+                        ));
+                    }
+                    thread::sleep(LIVE_EVENTS_LOCK_RETRY_DELAY);
+                }
+                Err(TryLockError::Error(err)) => {
+                    return Err(CliError::runtime(
+                        "io_error",
+                        format!("failed to acquire live events lock: {err}"),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// Appends one [`LiveActionEvent`] to the symlink-safe, `0700`/`0600`, bounded JSONL event log
+/// for `(platform, device_id)` under `dir`.
+///
+/// # Errors
+///
+/// Returns [`CliError`] if `dir` or the target file is a symbolic link, non-regular file, or
+/// cannot be written.
+pub fn append_live_event_to_dir(
+    dir: &Path,
+    platform: Platform,
+    device_id: &str,
+    event: &LiveActionEvent,
+) -> Result<(), CliError> {
+    let resolved_dir = ensure_private_events_dir(dir)?;
+    let path = live_event_file_path(&resolved_dir, platform, device_id);
+    let _lock = LiveEventsLock::acquire(&path)?;
+    let existing_len = match fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(CliError::bad_request(
+                    "unsafe_path",
+                    format!("refusing non-regular live events file: {}", path.display()),
+                ));
+            }
+            meta.len()
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => 0,
+        Err(err) => {
+            return Err(CliError::runtime(
+                "io_error",
+                format!("failed to inspect {}: {err}", path.display()),
+            ));
+        }
+    };
+
+    let mut line = serde_json::to_string(event).map_err(|err| {
+        CliError::runtime("io_error", format!("failed to serialize live event: {err}"))
+    })?;
+    line.push('\n');
+
+    let compact_threshold = MAX_LIVE_EVENT_FILE_BYTES / 2;
+    if existing_len.saturating_add(line.len() as u64) > compact_threshold {
+        let mut events = read_live_events_from_dir(&resolved_dir, platform, device_id);
+        events.push(event.clone());
+        let keep_from = events.len().saturating_sub(MAX_LIVE_EVENT_LINES);
+        let mut encoded = String::new();
+        for ev in &events[keep_from..] {
+            if let Ok(row) = serde_json::to_string(ev) {
+                let next_bytes = encoded.len().saturating_add(row.len());
+                if (next_bytes as u64) < MAX_LIVE_EVENT_FILE_BYTES {
+                    encoded.push_str(&row);
+                    encoded.push('\n');
+                }
+            }
+        }
+        return write_private_file_atomic(&path, encoded.as_bytes());
+    }
+
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&path).map_err(|err| {
+        CliError::runtime(
+            "io_error",
+            format!("failed to open {}: {err}", path.display()),
+        )
+    })?;
+    let meta = fs::symlink_metadata(&path).map_err(|err| {
+        CliError::runtime(
+            "io_error",
+            format!("failed to verify {}: {err}", path.display()),
+        )
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(CliError::bad_request(
+            "unsafe_path",
+            format!("refusing symbolic link at {}", path.display()),
+        ));
+    }
+    let _ = set_private_mode(&path, 0o600);
+    file.write_all(line.as_bytes()).map_err(|err| {
+        CliError::runtime(
+            "io_error",
+            format!("failed to write {}: {err}", path.display()),
+        )
+    })?;
+    let _ = file.flush();
+    Ok(())
+}
+
+/// Best-effort helper for CLI/MCP actions to emit a visual overlay event without ever failing or
+/// blocking the underlying device action.
+pub fn record_live_action_event_best_effort(
+    platform: Platform,
+    device_id: &str,
+    event: &LiveActionEvent,
+) {
+    let dir = default_live_events_dir();
+    let _ = append_live_event_to_dir(&dir, platform, device_id, event);
+}
+
+/// Reads recent valid [`LiveActionEvent`] entries from the per-device JSONL file under `dir`.
+/// Returns an empty list if the file is absent, unreadable, or a symbolic link.
+#[must_use]
+pub fn read_live_events_from_dir(
+    dir: &Path,
+    platform: Platform,
+    device_id: &str,
+) -> Vec<LiveActionEvent> {
+    let resolved_dir = resolve_live_events_path(dir);
+    if check_no_event_symlink_components(&resolved_dir, "live events directory").is_err() {
+        return Vec::new();
+    }
+    let path = live_event_file_path(&resolved_dir, platform, device_id);
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return Vec::new();
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Vec::new();
+    }
+    let Ok(file) = fs::File::open(&path) else {
+        return Vec::new();
+    };
+    let mut raw = Vec::new();
+    let cap = MAX_LIVE_EVENT_FILE_BYTES.saturating_mul(2);
+    if file.take(cap).read_to_end(&mut raw).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&raw);
+    let mut events = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(ev) = serde_json::from_str::<LiveActionEvent>(trimmed) {
+            events.push(ev);
+        }
+    }
+    if events.len() > MAX_LIVE_EVENT_LINES {
+        let drop_n = events.len() - MAX_LIVE_EVENT_LINES;
+        events.drain(..drop_n);
+    }
+    events
+}
 
 /// Configuration for [`LiveServer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,6 +914,8 @@ pub struct LiveActionOutcome {
     pub command: String,
     /// Optional updated snapshot screen if returned by the device.
     pub screen: Option<SnapshotScreen>,
+    /// Optional visual action overlay event for this action.
+    pub event: Option<LiveActionEvent>,
 }
 
 /// Device abstraction backing [`LiveServer`] for real local devices and deterministic tests.
@@ -248,6 +970,7 @@ impl LiveShutdown {
 }
 
 struct DeviceMeta {
+    platform_enum: Platform,
     platform: &'static str,
     device_id: String,
     driver_name: String,
@@ -327,6 +1050,7 @@ impl DeviceClient {
 
 struct LiveState {
     device: DeviceClient,
+    platform_enum: Platform,
     platform: &'static str,
     device_id: String,
     driver_name: String,
@@ -335,6 +1059,8 @@ struct LiveState {
     interval_ms: u64,
     token: String,
     html_page: String,
+    events_dir: PathBuf,
+    recent_events: Mutex<VecDeque<LiveActionEvent>>,
     screen_size: Mutex<Option<ScreenSize>>,
     shutdown: Arc<AtomicBool>,
     active_connections: Arc<AtomicUsize>,
@@ -353,6 +1079,56 @@ impl LiveState {
 
     fn current_screen_size(&self) -> Option<ScreenSize> {
         self.screen_size.lock().ok().and_then(|g| *g)
+    }
+
+    fn record_action_event(&self, event: LiveActionEvent) {
+        let _ = append_live_event_to_dir(
+            &self.events_dir,
+            self.platform_enum,
+            &self.device_id,
+            &event,
+        );
+        if let Ok(mut guard) = self.recent_events.lock() {
+            guard.push_back(event);
+            while guard.len() > MAX_LIVE_EVENT_LINES {
+                guard.pop_front();
+            }
+        }
+    }
+
+    fn collect_events(&self, since_id: Option<&str>) -> Vec<LiveActionEvent> {
+        let mut combined =
+            read_live_events_from_dir(&self.events_dir, self.platform_enum, &self.device_id);
+        let mut seen: HashSet<String> = combined.iter().map(|e| e.id.clone()).collect();
+        if let Ok(guard) = self.recent_events.lock() {
+            for ev in guard.iter() {
+                if seen.insert(ev.id.clone()) {
+                    combined.push(ev.clone());
+                }
+            }
+        }
+        combined.sort_by(|a, b| a.ts_ms.cmp(&b.ts_ms).then_with(|| a.id.cmp(&b.id)));
+        if combined.len() > MAX_LIVE_EVENT_LINES {
+            let drop_n = combined.len() - MAX_LIVE_EVENT_LINES;
+            combined.drain(..drop_n);
+        }
+        let Some(since) = since_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return combined;
+        };
+        if let Some(pos) = combined.iter().position(|e| e.id == since) {
+            return combined[pos + 1..].to_vec();
+        }
+        if let Some(since_ts) = since
+            .split('-')
+            .next()
+            .and_then(|raw| raw.parse::<u64>().ok())
+        {
+            return combined
+                .into_iter()
+                .filter(|e| (e.ts_ms, e.id.as_str()) > (since_ts, since))
+                .collect();
+        }
+        combined
     }
 }
 
@@ -445,6 +1221,7 @@ impl LiveServer {
             device: DeviceClient {
                 tx: Mutex::new(Some(cmd_tx)),
             },
+            platform_enum: meta.platform_enum,
             platform: meta.platform,
             device_id: meta.device_id,
             driver_name: meta.driver_name,
@@ -453,6 +1230,8 @@ impl LiveServer {
             interval_ms: config.interval_ms,
             token,
             html_page,
+            events_dir: default_live_events_dir(),
+            recent_events: Mutex::new(VecDeque::new()),
             screen_size: Mutex::new(meta.screen_size),
             shutdown: Arc::new(AtomicBool::new(false)),
             active_connections: Arc::new(AtomicUsize::new(0)),
@@ -591,11 +1370,13 @@ where
                     return;
                 }
             };
-            let platform = match device.platform() {
+            let platform_enum = device.platform();
+            let platform = match platform_enum {
                 Platform::Android => "android",
                 Platform::Ios => "ios",
             };
             let meta = DeviceMeta {
+                platform_enum,
                 platform,
                 device_id: device.device_id().to_string(),
                 driver_name: device.driver_name().to_string(),
@@ -870,10 +1651,19 @@ pub fn execute_live_action_on_engine<B: InteractBackend>(
                     format_amount(*amount)
                 )
             };
+            let event = LiveActionEvent::gesture(
+                "live",
+                "scroll",
+                format!("scroll {}", direction.as_str()),
+                start,
+                end,
+                Some(screen),
+            );
             Ok(LiveActionOutcome {
                 action: "scroll",
                 command,
                 screen: None,
+                event: Some(event),
             })
         }
         LiveAction::Press { key } => {
@@ -883,10 +1673,12 @@ pub fn execute_live_action_on_engine<B: InteractBackend>(
                 "recent" => engine.recent().map_err(map_interact_error)?,
                 other => engine.key(Some(other), None).map_err(map_interact_error)?,
             }
+            let event = LiveActionEvent::banner("live", "press", format!("press {key}"));
             Ok(LiveActionOutcome {
                 action: "press",
                 command: format!("phone press {key}"),
                 screen: None,
+                event: Some(event),
             })
         }
         LiveAction::Open { target } => {
@@ -895,10 +1687,12 @@ pub fn execute_live_action_on_engine<B: InteractBackend>(
                 .open_app(&resolved, None)
                 .map_err(map_interact_error)?;
             let cmd_target = shell_quote_arg(target.trim());
+            let event = LiveActionEvent::banner("live", "open", format_open_action_label(target));
             Ok(LiveActionOutcome {
                 action: "open",
                 command: format!("phone open {cmd_target}"),
                 screen: None,
+                event: Some(event),
             })
         }
     }
@@ -908,23 +1702,37 @@ fn execute_live_tap<B: InteractBackend>(
     engine: &mut InteractEngine<B>,
     target: &Target,
 ) -> Result<LiveActionOutcome, CliError> {
+    let screen = active_screen_size(engine);
     let resolved = engine.tap(target).map_err(map_interact_error)?;
-    let command = match target {
+    let (command, label) = match target {
         Target::Ref { r#ref, seq } => {
             let tok = resolved.r#ref.as_deref().unwrap_or(r#ref.as_str());
-            if let Some(s) = seq {
+            let cmd = if let Some(s) = seq {
                 format!("phone tap {tok} --seq {s}")
             } else {
                 format!("phone tap {tok}")
-            }
+            };
+            let lbl = match resolved.semantic_label.as_deref() {
+                Some(sem) if !sem.is_empty() => format!("tap {tok} \"{sem}\""),
+                _ => format!("tap {tok}"),
+            };
+            (cmd, lbl)
         }
-        Target::Coords(p) => format!("phone tap {} {}", p.x, p.y),
-        Target::Selector(_) => format!("phone tap {} {}", resolved.point.x, resolved.point.y),
+        Target::Coords(p) => (
+            format!("phone tap {} {}", p.x, p.y),
+            format!("tap ({}, {})", p.x, p.y),
+        ),
+        Target::Selector(_) => (
+            format!("phone tap {} {}", resolved.point.x, resolved.point.y),
+            format!("tap ({}, {})", resolved.point.x, resolved.point.y),
+        ),
     };
+    let event = LiveActionEvent::tap("live", label, resolved.point, screen);
     Ok(LiveActionOutcome {
         action: "tap",
         command,
         screen: None,
+        event: Some(event),
     })
 }
 
@@ -936,8 +1744,10 @@ fn execute_live_type<B: InteractBackend>(
     submit: bool,
 ) -> Result<LiveActionOutcome, CliError> {
     validate_text(text).map_err(|err| CliError::bad_request("bad_request", err.to_string()))?;
+    let screen = active_screen_size(engine);
     let mut ref_tok: Option<String> = None;
     let mut ref_seq: Option<u64> = None;
+    let mut target_point: Option<Point> = None;
 
     if let Some(t) = target {
         if let Target::Ref { seq, .. } = t {
@@ -949,6 +1759,7 @@ fn execute_live_type<B: InteractBackend>(
                 resolved
             }
         };
+        target_point = Some(resolved.point);
         ref_tok = resolved.r#ref.or_else(|| match t {
             Target::Ref { r#ref, .. } => Some(r#ref.clone()),
             _ => None,
@@ -964,10 +1775,15 @@ fn execute_live_type<B: InteractBackend>(
     }
 
     let command = format_type_command(text, ref_tok.as_deref(), ref_seq, clear, submit);
+    let label = ref_tok
+        .as_deref()
+        .map_or_else(|| "type text".to_string(), |r| format!("type into {r}"));
+    let event = LiveActionEvent::type_action("live", label, target_point, screen);
     Ok(LiveActionOutcome {
         action: "type",
         command,
         screen: None,
+        event: Some(event),
     })
 }
 
@@ -996,10 +1812,19 @@ fn execute_live_swipe_directed<B: InteractBackend>(
             start.x, start.y, end.x, end.y
         )
     };
+    let event = LiveActionEvent::gesture(
+        "live",
+        "swipe",
+        format!("swipe {}", direction.as_str()),
+        start,
+        end,
+        Some(screen),
+    );
     Ok(LiveActionOutcome {
         action: "swipe",
         command,
         screen: None,
+        event: Some(event),
     })
 }
 
@@ -1009,6 +1834,7 @@ fn execute_live_swipe_coords<B: InteractBackend>(
     end: Point,
     duration_ms: u32,
 ) -> Result<LiveActionOutcome, CliError> {
+    let screen = active_screen_size(engine);
     engine
         .swipe(start, end, duration_ms)
         .map_err(map_interact_error)?;
@@ -1020,10 +1846,19 @@ fn execute_live_swipe_coords<B: InteractBackend>(
             start.x, start.y, end.x, end.y
         )
     };
+    let event = LiveActionEvent::gesture(
+        "live",
+        "swipe",
+        format!("swipe ({},{})->({},{})", start.x, start.y, end.x, end.y),
+        start,
+        end,
+        screen,
+    );
     Ok(LiveActionOutcome {
         action: "swipe",
         command,
         screen: None,
+        event: Some(event),
     })
 }
 
@@ -1532,6 +2367,7 @@ fn parse_action_request(body: &[u8]) -> Result<LiveAction, CliError> {
 struct ParsedHttpHead {
     method: String,
     path: String,
+    query: Option<String>,
     headers: HashMap<String, Vec<String>>,
     body_prefix: Vec<u8>,
 }
@@ -1627,11 +2463,11 @@ fn parse_http_head_bytes(
     if !version.starts_with("HTTP/1.") {
         return Err(HeadReadError::BadRequest("unsupported HTTP version"));
     }
-    let path = raw_target
-        .split('?')
-        .next()
-        .unwrap_or(raw_target)
-        .to_string();
+    let (path_raw, query) = match raw_target.split_once('?') {
+        Some((p, q)) => (p, Some(q.to_string())),
+        None => (raw_target, None),
+    };
+    let path = path_raw.to_string();
     if !path.starts_with('/') {
         return Err(HeadReadError::BadRequest("request path must start with /"));
     }
@@ -1679,9 +2515,23 @@ fn parse_http_head_bytes(
     Ok(ParsedHttpHead {
         method: method.to_string(),
         path,
+        query,
         headers,
         body_prefix,
     })
+}
+
+fn parse_query_param(query: Option<&str>, key: &str) -> Option<String> {
+    let q = query?;
+    for pair in q.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        if k == key && !v.is_empty() {
+            return Some(v.to_string());
+        }
+    }
+    None
 }
 
 fn single_header<'a>(
@@ -1797,7 +2647,7 @@ fn is_allowed_live_origin(origin: &str, port: u16) -> bool {
     let Some((host, port_str)) = rest.rsplit_once(':') else {
         return false;
     };
-    if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+    if !(host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost") || host == "[::1]") {
         return false;
     }
     !port_str.is_empty()
@@ -1811,20 +2661,25 @@ fn is_allowed_fetch_site(val: &str) -> bool {
     trimmed.eq_ignore_ascii_case("same-origin") || trimmed.eq_ignore_ascii_case("none")
 }
 
+fn check_origin_header(
+    headers: &HashMap<String, Vec<String>>,
+    port: u16,
+) -> Result<(), (&'static str, &'static str)> {
+    match single_header(headers, "origin") {
+        Ok(None) => Ok(()),
+        Ok(Some(origin)) if is_allowed_live_origin(origin, port) => Ok(()),
+        _ => Err((
+            "forbidden_origin",
+            "Origin header does not match this loopback Live View server",
+        )),
+    }
+}
+
 fn check_protected_headers(
     headers: &HashMap<String, Vec<String>>,
     state: &LiveState,
 ) -> Result<(), (&'static str, &'static str)> {
-    match single_header(headers, "origin") {
-        Ok(None) => {}
-        Ok(Some(origin)) if is_allowed_live_origin(origin, state.port) => {}
-        _ => {
-            return Err((
-                "forbidden_origin",
-                "Origin header does not match this loopback Live View server",
-            ));
-        }
-    }
+    check_origin_header(headers, state.port)?;
 
     match single_header(headers, "sec-fetch-site") {
         Ok(None) => {}
@@ -1899,6 +2754,20 @@ fn handle_connection(mut stream: TcpStream, state: &LiveState) {
         return;
     }
 
+    // INVARIANT: every endpoint (including GET /) rejects unexpected or cross-origin Origin headers.
+    if let Err((code, msg)) = check_origin_header(&req.headers, state.port) {
+        write_http_json(
+            &mut stream,
+            "403 Forbidden",
+            &json!({
+                "ok": false,
+                "code": code,
+                "error": msg,
+            }),
+        );
+        return;
+    }
+
     let content_length = match parse_framing(&req.headers) {
         Ok(len) => len,
         Err((status, code, msg)) => {
@@ -1934,7 +2803,7 @@ fn handle_connection(mut stream: TcpStream, state: &LiveState) {
 
     let is_protected = matches!(
         req.path.as_str(),
-        "/info" | "/frame.png" | "/snapshot.json" | "/action"
+        "/info" | "/frame.png" | "/snapshot.json" | "/events" | "/action" | "/stop"
     );
     if !is_protected {
         write_http_json(
@@ -2010,6 +2879,34 @@ fn handle_connection(mut stream: TcpStream, state: &LiveState) {
                 Err(err) => write_cli_error_response(&mut stream, &err, state),
             }
         }
+        ("GET", "/events") => {
+            let since = parse_query_param(req.query.as_deref(), "since");
+            let events = state.collect_events(since.as_deref());
+            write_http_json(
+                &mut stream,
+                "200 OK",
+                &json!({
+                    "ok": true,
+                    "device": state.device_id,
+                    "events": events,
+                }),
+            );
+        }
+        ("POST", "/stop") => {
+            write_http_json(
+                &mut stream,
+                "200 OK",
+                &json!({
+                    "ok": true,
+                    "stopped": true,
+                }),
+            );
+            let _ = stream.shutdown(Shutdown::Both);
+            drop(stream);
+            state.shutdown.store(true, Ordering::Release);
+            let addr = SocketAddr::from(([127, 0, 0, 1], state.port));
+            let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(100));
+        }
         ("POST", "/action") => {
             if state.read_only {
                 write_http_json(
@@ -2063,6 +2960,10 @@ fn handle_connection(mut stream: TcpStream, state: &LiveState) {
                     resp.insert("ok".to_string(), json!(true));
                     resp.insert("action".to_string(), json!(outcome.action));
                     resp.insert("command".to_string(), json!(outcome.command));
+                    if let Some(ev) = outcome.event {
+                        resp.insert("event".to_string(), json!(ev));
+                        state.record_action_event(ev);
+                    }
                     if let Some(scr) = outcome.screen {
                         resp.insert("screen".to_string(), live_snapshot_to_json(&scr));
                     }
@@ -2191,6 +3092,7 @@ const LIVE_HTML_TEMPLATE: &str = r##"<!doctype html>
   --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body {
   margin: 0;
   padding: 0;
@@ -2232,6 +3134,15 @@ button.primary {
 }
 button.primary:hover:not(:disabled) {
   background: #075985;
+}
+button.danger {
+  background: rgba(248, 113, 113, 0.14);
+  border-color: rgba(248, 113, 113, 0.5);
+  color: #fca5a5;
+}
+button.danger:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.24);
+  border-color: var(--danger);
 }
 input[type="text"] {
   background: var(--bg);
@@ -2299,6 +3210,7 @@ input[type="text"] {
 }
 .dot.paused { background: var(--warn); }
 .dot.err { background: var(--danger); }
+.dot.stopped { background: var(--danger); }
 .toolbar {
   display: flex;
   align-items: center;
@@ -2407,6 +3319,82 @@ input[type="text"] {
   background: rgba(56, 189, 248, 0.3);
   pointer-events: none;
   z-index: 8;
+}
+#action-overlay-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 10;
+}
+#gesture-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.tap-ring {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  margin-left: -14px;
+  margin-top: -14px;
+  border-radius: 50%;
+  border: 3px solid var(--accent);
+  background: rgba(56, 189, 248, 0.22);
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.45);
+  pointer-events: none;
+  animation: tap-ring-expand 680ms ease-out forwards;
+}
+.tap-ring.cli {
+  border-color: var(--ok);
+  background: rgba(52, 211, 153, 0.24);
+  box-shadow: 0 0 12px rgba(52, 211, 153, 0.45);
+}
+@keyframes tap-ring-expand {
+  0% { transform: scale(0.45); opacity: 1; }
+  70% { transform: scale(1.45); opacity: 0.72; }
+  100% { transform: scale(1.9); opacity: 0; }
+}
+.swipe-trail {
+  animation: swipe-trail-fade 900ms ease-out forwards;
+}
+@keyframes swipe-trail-fade {
+  0% { opacity: 0.95; }
+  70% { opacity: 0.75; }
+  100% { opacity: 0; }
+}
+.action-banner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12;
+  pointer-events: none;
+  max-width: calc(100% - 20px);
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(11, 13, 18, 0.88);
+  border: 1px solid var(--accent);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+.action-banner.cli {
+  border-color: var(--ok);
+  color: #a7f3d0;
+}
+.action-banner.stopped {
+  background: rgba(127, 29, 29, 0.92);
+  border-color: var(--danger);
+  color: #fee2e2;
 }
 #hover-tooltip {
   position: fixed;
@@ -2571,6 +3559,7 @@ input[type="text"] {
       <label class="toggle"><input id="overlay-toggle" type="checkbox" checked> Overlays (e0..eN)</label>
       <button id="pause-btn" type="button">Pause</button>
       <button id="refresh-btn" type="button">Refresh</button>
+      <button id="stop-btn" class="danger" type="button">Stop</button>
     </div>
   </header>
 
@@ -2579,6 +3568,10 @@ input[type="text"] {
       <div id="phone-frame" class="phone-frame">
         <img id="screen-img" alt="Live phone screen">
         <div id="overlay-layer"></div>
+        <div id="action-overlay-layer" aria-hidden="true">
+          <svg id="gesture-svg"></svg>
+        </div>
+        <div id="action-banner" class="action-banner" hidden></div>
       </div>
       <div id="status-bar" class="status-bar">Loading device metadata...</div>
     </section>
@@ -2650,8 +3643,12 @@ input[type="text"] {
   const overlayToggle = document.getElementById("overlay-toggle");
   const pauseBtn = document.getElementById("pause-btn");
   const refreshBtn = document.getElementById("refresh-btn");
+  const stopBtn = document.getElementById("stop-btn");
   const screenImg = document.getElementById("screen-img");
   const overlayLayer = document.getElementById("overlay-layer");
+  const actionOverlayLayer = document.getElementById("action-overlay-layer");
+  const gestureSvg = document.getElementById("gesture-svg");
+  const actionBanner = document.getElementById("action-banner");
   const statusBar = document.getElementById("status-bar");
   const tooltip = document.getElementById("hover-tooltip");
   const btnBack = document.getElementById("btn-back");
@@ -2675,9 +3672,15 @@ input[type="text"] {
   let snapshot = null;
   let selectedRef = null;
   let paused = false;
+  let stopped = false;
+  let stopInFlight = false;
   let pollTimer = null;
   let pollInFlight = false;
   let activeBlobUrl = null;
+  let bannerTimer = null;
+  let lastEventId = null;
+  const bootTsMs = Date.now();
+  const seenEventIds = new Set();
   const commandLog = [];
 
   function setStatus(msg, isError) {
@@ -2686,7 +3689,14 @@ input[type="text"] {
   }
 
   function updateDot(state) {
-    liveDot.className = state === "paused" ? "dot paused" : state === "err" ? "dot err" : "dot";
+    liveDot.className =
+      state === "paused"
+        ? "dot paused"
+        : state === "stopped"
+          ? "dot stopped"
+          : state === "err"
+            ? "dot err"
+            : "dot";
   }
 
   function authHeaders(extra) {
@@ -2699,9 +3709,37 @@ input[type="text"] {
     return headers;
   }
 
+  function disableAllControls() {
+    const controls = [
+      overlayToggle,
+      pauseBtn,
+      refreshBtn,
+      stopBtn,
+      btnBack,
+      btnHome,
+      btnScrollUp,
+      btnScrollDown,
+      typeInput,
+      typeSubmit,
+      typeUseRef,
+      btnType,
+      openInput,
+      btnOpen,
+      btnTapSelected,
+    ];
+    controls.forEach(function (ctrl) {
+      ctrl.disabled = true;
+    });
+    screenImg.className = "readonly";
+  }
+
   function applyReadOnlyUI(readOnly) {
     readOnlyBadge.hidden = !readOnly;
     readOnlyNote.hidden = !readOnly;
+    if (stopped) {
+      disableAllControls();
+      return;
+    }
     screenImg.className = readOnly ? "readonly" : "";
     const controls = [
       btnBack,
@@ -2723,7 +3761,7 @@ input[type="text"] {
 
   function updateTapSelectedButton() {
     const readOnly = Boolean(info && info.readOnly);
-    btnTapSelected.disabled = readOnly || !selectedRef;
+    btnTapSelected.disabled = stopped || readOnly || !selectedRef;
   }
 
   function formatElementLabel(el) {
@@ -2849,7 +3887,7 @@ input[type="text"] {
       box.addEventListener("click", function (ev) {
         ev.stopPropagation();
         selectElement(el);
-        if (!readOnly) {
+        if (!readOnly && !stopped) {
           sendAction({ action: "tap", ref: el.ref, seq: snapshot.seq });
         }
       });
@@ -2910,7 +3948,7 @@ input[type="text"] {
         selectElement(el);
       });
       row.addEventListener("dblclick", function () {
-        if (!readOnly) {
+        if (!readOnly && !stopped) {
           sendAction({ action: "tap", ref: el.ref, seq: snapshot.seq });
         }
       });
@@ -2963,17 +4001,196 @@ input[type="text"] {
     renderCommandLog();
   }
 
-  function showTapMarker(relX, relY) {
-    const dot = document.createElement("div");
-    dot.className = "tap-dot";
-    dot.style.left = (relX * 100).toFixed(2) + "%";
-    dot.style.top = (relY * 100).toFixed(2) + "%";
-    overlayLayer.appendChild(dot);
+  function showTapMarker(relX, relY, source) {
+    const ring = document.createElement("div");
+    ring.className = source === "cli" ? "tap-ring cli" : "tap-ring";
+    ring.style.left = (relX * 100).toFixed(2) + "%";
+    ring.style.top = (relY * 100).toFixed(2) + "%";
+    actionOverlayLayer.appendChild(ring);
     window.setTimeout(function () {
-      if (dot.parentNode) {
-        dot.parentNode.removeChild(dot);
+      if (ring.parentNode) {
+        ring.parentNode.removeChild(ring);
       }
-    }, 350);
+    }, 720);
+  }
+
+  function showSwipeTrail(x1, y1, x2, y2, sw, sh, source) {
+    if (!sw || !sh || !gestureSvg) return;
+    const ns = gestureSvg.namespaceURI;
+    if (!ns) return;
+    gestureSvg.setAttribute("viewBox", "0 0 " + sw + " " + sh);
+    const strokeColor = source === "cli" ? "#34d399" : "#38bdf8";
+    const unit = Math.max(3, Math.round(Math.min(sw, sh) * 0.014));
+    const group = document.createElementNS(ns, "g");
+    group.setAttribute("class", "swipe-trail");
+
+    const line = document.createElementNS(ns, "line");
+    line.setAttribute("x1", String(x1));
+    line.setAttribute("y1", String(y1));
+    line.setAttribute("x2", String(x2));
+    line.setAttribute("y2", String(y2));
+    line.setAttribute("stroke", strokeColor);
+    line.setAttribute("stroke-width", String(unit));
+    line.setAttribute("stroke-linecap", "round");
+    group.appendChild(line);
+
+    const startDot = document.createElementNS(ns, "circle");
+    startDot.setAttribute("cx", String(x1));
+    startDot.setAttribute("cy", String(y1));
+    startDot.setAttribute("r", String(unit * 1.1));
+    startDot.setAttribute("fill", strokeColor);
+    group.appendChild(startDot);
+
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 1) {
+      const ux = dx / dist;
+      const uy = dy / dist;
+      const headLen = unit * 3.2;
+      const headW = unit * 1.7;
+      const bx = x2 - ux * headLen;
+      const by = y2 - uy * headLen;
+      const px = -uy * headW;
+      const py = ux * headW;
+      const arrow = document.createElementNS(ns, "polygon");
+      arrow.setAttribute(
+        "points",
+        x2.toFixed(1) + "," + y2.toFixed(1) + " " +
+        (bx + px).toFixed(1) + "," + (by + py).toFixed(1) + " " +
+        (bx - px).toFixed(1) + "," + (by - py).toFixed(1)
+      );
+      arrow.setAttribute("fill", strokeColor);
+      group.appendChild(arrow);
+    }
+
+    gestureSvg.appendChild(group);
+    window.setTimeout(function () {
+      if (group.parentNode) {
+        group.parentNode.removeChild(group);
+      }
+    }, 950);
+  }
+
+  function showActionBanner(text, variant, persist) {
+    if (bannerTimer !== null) {
+      window.clearTimeout(bannerTimer);
+      bannerTimer = null;
+    }
+    actionBanner.textContent = text;
+    actionBanner.className =
+      variant === "stopped"
+        ? "action-banner stopped"
+        : variant === "cli"
+          ? "action-banner cli"
+          : "action-banner";
+    actionBanner.hidden = false;
+    if (!persist) {
+      bannerTimer = window.setTimeout(function () {
+        if (!stopped) {
+          actionBanner.hidden = true;
+        }
+        bannerTimer = null;
+      }, 2200);
+    }
+  }
+
+  function renderActionEvent(ev) {
+    if (!ev || !ev.id || seenEventIds.has(ev.id)) {
+      return;
+    }
+    seenEventIds.add(ev.id);
+    if (seenEventIds.size > 256) {
+      const firstKey = seenEventIds.values().next().value;
+      if (firstKey !== undefined) {
+        seenEventIds.delete(firstKey);
+      }
+    }
+    const sw = ev.screenWidth || (snapshot && snapshot.screenWidth) || (info && info.screenWidth);
+    const sh = ev.screenHeight || (snapshot && snapshot.screenHeight) || (info && info.screenHeight);
+    if (typeof ev.x === "number" && typeof ev.y === "number" && sw && sh) {
+      const relX = Math.max(0, Math.min(1, ev.x / sw));
+      const relY = Math.max(0, Math.min(1, ev.y / sh));
+      showTapMarker(relX, relY, ev.source);
+    }
+    if (
+      typeof ev.x1 === "number" &&
+      typeof ev.y1 === "number" &&
+      typeof ev.x2 === "number" &&
+      typeof ev.y2 === "number" &&
+      sw &&
+      sh
+    ) {
+      showSwipeTrail(ev.x1, ev.y1, ev.x2, ev.y2, sw, sh, ev.source);
+    }
+    if (ev.label && !stopped) {
+      const prefix = ev.source === "cli" ? "[cli] " : "";
+      showActionBanner(prefix + ev.label, ev.source === "cli" ? "cli" : "live", false);
+    }
+  }
+
+  async function fetchEvents(isInitial) {
+    const query = lastEventId ? "?since=" + encodeURIComponent(lastEventId) : "";
+    const resp = await fetch("/events" + query, { headers: authHeaders(), cache: "no-store" });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok || !Array.isArray(data.events)) {
+      return;
+    }
+    data.events.forEach(function (ev) {
+      if (!ev || !ev.id) return;
+      lastEventId = ev.id;
+      if (isInitial && typeof ev.tsMs === "number" && ev.tsMs < bootTsMs - 2000) {
+        seenEventIds.add(ev.id);
+        return;
+      }
+      renderActionEvent(ev);
+    });
+  }
+
+  async function stopLiveView() {
+    if (stopped || stopInFlight) return;
+    stopInFlight = true;
+    stopBtn.disabled = true;
+    setStatus("Stopping Live View server...", false);
+    try {
+      const resp = await fetch("/stop", {
+        method: "POST",
+        headers: authHeaders(),
+        cache: "no-store",
+      });
+      let data = null;
+      try {
+        data = await resp.json();
+      } catch (_) {}
+      if (!resp.ok || !data || data.ok !== true || data.stopped !== true) {
+        const msg =
+          (data && data.error) ||
+          "Failed to stop Live View (" + resp.status + "). Retry Stop.";
+        updateDot("err");
+        setStatus(msg, true);
+        return;
+      }
+      stopped = true;
+      paused = true;
+      if (pollTimer !== null) {
+        window.clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      disableAllControls();
+      updateDot("stopped");
+      showActionBanner("Stopped", "stopped", true);
+      setStatus("Live View stopped.", false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      updateDot("err");
+      setStatus("Failed to stop Live View: " + msg + ". Retry Stop.", true);
+    } finally {
+      stopInFlight = false;
+      if (!stopped) {
+        stopBtn.disabled = false;
+        applyReadOnlyUI(Boolean(info && info.readOnly));
+      }
+    }
   }
 
   function updateHeaderMeta() {
@@ -3040,18 +4257,21 @@ input[type="text"] {
     renderInspector(findElementByRef(selectedRef));
   }
 
-  async function pollOnce() {
-    if (pollInFlight) return;
+  async function pollOnce(isInitial) {
+    if (pollInFlight || stopped) return;
     pollInFlight = true;
     try {
       await fetchFrame();
       await fetchSnapshot();
-      if (!paused) {
+      await fetchEvents(Boolean(isInitial));
+      if (!paused && !stopped) {
         updateDot("live");
       }
     } catch (err) {
-      updateDot("err");
-      setStatus(err instanceof Error ? err.message : String(err), true);
+      if (!stopped) {
+        updateDot("err");
+        setStatus(err instanceof Error ? err.message : String(err), true);
+      }
     } finally {
       pollInFlight = false;
     }
@@ -3062,17 +4282,18 @@ input[type="text"] {
       window.clearTimeout(pollTimer);
       pollTimer = null;
     }
-    if (paused || document.hidden) {
+    if (paused || stopped || document.hidden) {
       return;
     }
     const interval = info && info.intervalMs ? info.intervalMs : 500;
     pollTimer = window.setTimeout(async function () {
-      await pollOnce();
+      await pollOnce(false);
       schedulePoll();
     }, interval);
   }
 
   async function sendAction(payload) {
+    if (stopped) return;
     if (info && info.readOnly) {
       setStatus("Read-only mode active; actions are disabled.", true);
       return;
@@ -3100,16 +4321,21 @@ input[type="text"] {
         setStatus((data && data.error) || "Action failed (" + resp.status + ")", true);
         return;
       }
+      if (data.event) {
+        renderActionEvent(data.event);
+      }
       appendCommand(data.command);
       setStatus("Executed: " + data.command, false);
-      await pollOnce();
+      await pollOnce(false);
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : String(err), true);
+      if (!stopped) {
+        setStatus(err instanceof Error ? err.message : String(err), true);
+      }
     }
   }
 
   screenImg.addEventListener("click", function (ev) {
-    if (!info || info.readOnly) return;
+    if (stopped || !info || info.readOnly) return;
     const sw = (snapshot && snapshot.screenWidth) || info.screenWidth;
     const sh = (snapshot && snapshot.screenHeight) || info.screenHeight;
     if (!sw || !sh) {
@@ -3122,7 +4348,7 @@ input[type="text"] {
     const relY = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
     const x = Math.round(relX * sw);
     const y = Math.round(relY * sh);
-    showTapMarker(relX, relY);
+    showTapMarker(relX, relY, "live");
     sendAction({ action: "tap", x: x, y: y });
   });
 
@@ -3131,6 +4357,7 @@ input[type="text"] {
   });
 
   pauseBtn.addEventListener("click", function () {
+    if (stopped) return;
     paused = !paused;
     pauseBtn.textContent = paused ? "Resume" : "Pause";
     if (paused) {
@@ -3143,12 +4370,18 @@ input[type="text"] {
     } else {
       updateDot("live");
       setStatus("Polling resumed.", false);
-      pollOnce().then(schedulePoll);
+      pollOnce(false).then(schedulePoll);
     }
   });
 
   refreshBtn.addEventListener("click", function () {
-    pollOnce();
+    if (!stopped) {
+      pollOnce(false);
+    }
+  });
+
+  stopBtn.addEventListener("click", function () {
+    stopLiveView();
   });
 
   btnBack.addEventListener("click", function () {
@@ -3214,8 +4447,8 @@ input[type="text"] {
   });
 
   document.addEventListener("visibilitychange", function () {
-    if (!document.hidden && !paused) {
-      pollOnce().then(schedulePoll);
+    if (!document.hidden && !paused && !stopped) {
+      pollOnce(false).then(schedulePoll);
     }
   });
 
@@ -3230,7 +4463,7 @@ input[type="text"] {
     try {
       await fetchInfo();
       setStatus("Connected.", false);
-      await pollOnce();
+      await pollOnce(true);
       schedulePoll();
     } catch (err) {
       updateDot("err");
