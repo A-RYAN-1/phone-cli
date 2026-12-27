@@ -111,9 +111,13 @@ Install in 1 click or 1 line:
 
 - **Cursor:** [Install in Cursor](https://cursor.com/en/install-mcp?name=phone-cli&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsInBob25lLWNsaSIsIm1jcCJdfQ==)
 - **VS Code:** [Install in VS Code](https://insiders.vscode.dev/redirect/mcp/install?name=phone-cli&config=%7B%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22phone-cli%22%2C%22mcp%22%5D%7D)
+- **Pi:** run `pi install npm:pi-phone-cli` (native zero-dependency Pi extension with 18 flat `phone_*` tools, `/phone` command, and bundled `SKILL.md`)
 - **Claude Code marketplace:** run `/plugin install phone-cli --marketplace lusor-ai/phone-cli`
 
 ```bash
+# Pi (native extension + skill)
+pi install npm:pi-phone-cli
+
 # Claude Code (1-line MCP install)
 claude mcp add phone-cli -- npx -y phone-cli mcp
 
@@ -233,6 +237,7 @@ Local mode runs on your own iPhone, Android device, or emulator with no account 
 
 ## Companion packages
 
+- `pi-phone-cli` ([npm](https://www.npmjs.com/package/pi-phone-cli)). Native zero-dependency Pi extension and skill wrapping `phone-cli` (`pi install npm:pi-phone-cli`).
 - [`blood-phone`](https://github.com/lusor-ai/blood-phone) ([npm](https://www.npmjs.com/package/blood-phone)). The first phone control built in Blood (1.45 MiB stripped single binary, 1.17 ms cold startup, zero external dependencies).
 - `device-cli` ([npm](https://www.npmjs.com/package/device-cli), [crates.io](https://crates.io/crates/device-cli)). Multi-device wrapper over `phone-cli` across phones, tablets, TVs, watches, simulators, emulators, and local `vphone-cli` 3.x guests.
 - `tvos-cli` ([npm](https://www.npmjs.com/package/tvos-cli), [crates.io](https://crates.io/crates/tvos-cli)). Wrapper over `phone-cli` with Apple platform defaults for tvOS and TV remote workflows.

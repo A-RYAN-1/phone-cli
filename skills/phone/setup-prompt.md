@@ -166,7 +166,16 @@ For Lusor Cloud Phones, change `args` to `["mcp", "--cloud"]` and set `LUSOR_API
 
 ### Pi
 
-Register the skill:
+Install the `phone-cli` binary and the native zero-dependency Pi package (recommended):
+
+```bash
+npm install -g phone-cli
+pi install npm:pi-phone-cli
+```
+
+`pi-phone-cli` installs the native Pi extension (18 flat `phone_*` tools and `/phone [devices|doctor|snapshot|read]`) together with the bundled `SKILL.md`.
+
+Or, if you prefer to install only the skill and wire stdio MCP manually:
 
 ```bash
 npm install -g phone-cli
@@ -186,4 +195,4 @@ Add the local stdio MCP server to `~/.pi/agent/mcp.json`:
 }
 ```
 
-For Lusor Cloud Phones, change `"args"` to `["mcp", "--cloud"]` and export `LUSOR_API_KEY`. You can also pair `phone-cli` with `@lusor/pi-phone-use` (`pi install npm:@lusor/pi-phone-use`) when you want hosted Lusor account tools alongside the flat `phone` CLI.
+For Lusor Cloud Phones, change `"args"` to `["mcp", "--cloud"]` (or pass `cloud: true` in `pi-phone-cli`) and export `LUSOR_API_KEY`. You can also pair `phone-cli` and `pi-phone-cli` with `@lusor/pi-phone-use` (`pi install npm:@lusor/pi-phone-use`) when you want hosted Lusor account tools alongside the flat `phone` CLI.
