@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/lusor-ai/phone-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/lusor-ai/phone-cli/actions/workflows/ci.yml) [![npm version](https://img.shields.io/npm/v/phone-cli.svg)](https://www.npmjs.com/package/phone-cli) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![phone-cli MCP server](https://glama.ai/mcp/servers/lusor-ai/phone-cli/badges/score.svg)](https://glama.ai/mcp/servers/lusor-ai/phone-cli)
 
-![phone-cli controlling a real iPhone and Android from the terminal](.github/assets/phone-cli-demo.png)
+![phone-cli: control a real iPhone or Android phone from your terminal](.github/assets/phone-cli-hero.jpg)
 
 Let your agent control any phone.
 
@@ -174,6 +174,11 @@ All 20 flat CLI commands live in `v0.5.0`:
 ## Need unattended or parallel phones?
 
 Local mode runs on your own iPhone, Android device, or emulator with no account and no model key. When you need unattended runs, clean wipes, or parallel phones, create `LUSOR_API_KEY` at [app.lusor.ai](https://app.lusor.ai) and pass `--cloud` to run control commands and `phone mcp` against Lusor Cloud iPhones and Cloud Androids. In `--cloud` mode, browser inspection supports `phone --cloud --device <id> browser ws` (or `cdp ws`) for Cloud Android while `tabs`, `eval`, `url`, and `call` are local-only; `map record`, `walk`, `live`, `record`, and `watch` are local-only (use the hosted Cloud Live View in the Lusor dashboard for Cloud Phones). Source lives at [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli), `phone-cli` documentation lives at [docs.phone-cli.dev](https://docs.phone-cli.dev), and Lusor Cloud documentation lives at [docs.lusor.ai](https://docs.lusor.ai).
+
+## Companion packages
+
+- **[blood-phone](https://github.com/lusor-ai/blood-phone).** The first phone control interface built in Blood (1.45 MiB stripped single binary, 1.17 ms cold startup, zero external dependencies).
+- **Form-factor CLI wrappers on npm and crates.io.** [`device-cli`](https://www.npmjs.com/package/device-cli) ([crates.io](https://crates.io/crates/device-cli)), [`tvos-cli`](https://www.npmjs.com/package/tvos-cli) ([crates.io](https://crates.io/crates/tvos-cli)), [`watchos-cli`](https://www.npmjs.com/package/watchos-cli) ([crates.io](https://crates.io/crates/watchos-cli)), and [`wear-cli`](https://www.npmjs.com/package/wear-cli) ([crates.io](https://crates.io/crates/wear-cli)) wrap `phone-cli` for multi-device workflows.
 
 ## Contributing
 
