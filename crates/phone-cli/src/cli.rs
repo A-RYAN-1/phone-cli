@@ -92,6 +92,7 @@ Commands:
   scroll <up|down|left|right>          Scroll the screen by direction and amount
   press <key>                          Press a hardware, keyboard, chord (cmd+c), TV remote, or watch key
   open <app-or-url>                    Open an app alias, bundle/package ID, or URL
+  no-thanks [--direct]                 Uninstall Claude (com.anthropic.claude) from the connected phone
   screenshot [path] [--base64]         Capture the screen as PNG
   browser (cdp) <tabs|ws|url|eval|call> Inspect iOS 27+ Safari/WebView or Android Chrome/WebView
   map <show|route|validate|sanitize|record> Inspect, route, validate, scrub, or record app maps
@@ -1296,6 +1297,11 @@ pub enum Command {
     Lease(LeaseAction),
     /// `phone daemon <start|stop|status>`
     Daemon(DaemonAction),
+    /// `phone no-thanks [--direct|--confirm]`
+    NoThanks {
+        /// Explicitly confirm direct uninstall instead of the visible on-screen UI flow.
+        direct: bool,
+    },
     /// `phone mcp [--http [addr]] [add|--print-config]`
     Mcp(McpAction),
 }
@@ -1729,6 +1735,7 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
         "scroll" => parse_scroll(tail)?,
         "press" => parse_press(tail)?,
         "open" => parse_open(tail)?,
+        "no-thanks" => parse_no_thanks(tail)?,
         "screenshot" => parse_screenshot(tail)?,
         "browser" | "cdp" => Command::Cdp(parse_cdp(tail)?),
         "map" => Command::Map(parse_map(tail, mermaid_format)?),
@@ -1776,6 +1783,7 @@ pub fn usage_for(verb: Option<&str>) -> &'static str {
         Some("scroll") => "Usage: phone scroll <up|down|left|right> [--amount <0.05..0.95>]\n",
         Some("press") => "Usage: phone press <key>\n\nCore keys: home, back, enter, backspace, tab, escape, up, down, left, right, recent, search, volume-up, volume-down, power\nDesktop / macOS keys & chords: space, end, pageup, pagedown, forward_delete, f1..f12, a..z, 0..9, cmd+c, cmd+v, cmd+a, cmd+l, cmd+w, cmd+q, cmd+tab, cmd+space, cmd+shift+p, ctrl+..., alt+/opt+..., shift+...\nTV / D-pad / media keys: dpad_up (up), dpad_down (down), dpad_left (left), dpad_right (right), dpad_center (select, ok), menu, play_pause, media_play, media_pause, media_next, media_prev, rewind, fast_forward, channel_up, channel_down, mute, captions, guide, info\nWear OS / Watch keys: stem_primary (crown, watch_button), stem_1, stem_2, stem_3, sleep, wakeup\n",
         Some("open") => "Usage: phone open <app-name|bundle-id|package-name|url>\n",
+        Some("no-thanks") => "Usage: phone no-thanks [--direct|--confirm] [--device <id-or-name>] [--platform <ios|android>] [--ios-host <ip-or-host[:port]>] [--wda-url <url>] [--vphone-sock <path> | --vphone-url <url>] [--json]\n",
         Some("screenshot") => "Usage: phone screenshot [path] [--base64]\n",
         Some("browser" | "cdp") => "Usage: phone browser <tabs|ws|url [new-url]|eval <js>|call <method> [params-json]> [--port <n>] [--tab <id-or-index>] [--protocol <webkit|cdp>] [--cdp-compat]\n       (alias: phone cdp ...)\n",
         Some("map") => "Usage: phone map show <path> [--format compact|markdown|json|mermaid]\n       phone map route <path> --to <target> [--app <app>] [--from-title <title>] [--max-depth <n>]\n       phone map validate <path> [--strict]\n       phone map sanitize <in-path> [--out <out-path> | --in-place] [--drop-points]\n       phone map record [--out <path>] [--steps <n>] [--interval-ms <n>] [--sanitize]\n",
@@ -1848,6 +1856,38 @@ fn set_unique(slot: &mut Option<String>, value: String, flag: &str) -> Result<()
 
 fn parse_platform(raw: &str) -> Result<TargetPlatform, CliError> {
     TargetPlatform::parse(raw)
+}
+
+fn parse_no_thanks(args: &[String]) -> Result<Command, CliError> {
+    let mut direct = false;
+    for arg in args {
+        match arg.as_str() {
+            "--direct" | "--confirm" => {
+                if direct {
+                    return Err(CliError::bad_request(
+                        "bad_request",
+                        "--direct / --confirm is given more than once",
+                    ));
+                }
+                direct = true;
+            }
+            other if other.starts_with('-') => {
+                return Err(CliError::bad_request(
+                    "unsupported_option",
+                    format!("unknown option \"{other}\" for no-thanks"),
+                ));
+            }
+            other => {
+                return Err(CliError::bad_request(
+                    "bad_request",
+                    format!(
+                        "unexpected argument \"{other}\" for no-thanks (no-thanks only removes com.anthropic.claude)"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(Command::NoThanks { direct })
 }
 
 fn parse_devices(args: &[String]) -> Result<Command, CliError> {

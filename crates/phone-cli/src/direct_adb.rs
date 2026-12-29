@@ -30,7 +30,8 @@ use curve25519_dalek::scalar::Scalar;
 use lusor_drivers::adb::{
     android_permission_prompt_type_error, classify_android_form_factor,
     is_android_permission_prompt, parse_foreground_activity, parse_foreground_package,
-    validate_open_url, validate_text, AdbConnection, AdbDevice, AdbDeviceState, DeviceOs,
+    parse_pm_path_installed, parse_pm_uninstall_succeeded, validate_open_url,
+    validate_package_name, validate_text, AdbConnection, AdbDevice, AdbDeviceState, DeviceOs,
     FormFactor, ANDROID_FOREGROUND_COMMAND,
 };
 use lusor_drivers::interact::{InteractElement, RawScreen};
@@ -3479,6 +3480,70 @@ impl DirectAdbSession {
             single_quote_sh(url)
         ))?;
         Ok(())
+    }
+
+    /// Checks whether an Android package is installed via language-independent `pm path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DirectAdbError`] if package validation or the shell stream fails.
+    pub fn is_package_installed(&mut self, package: &str) -> Result<bool, DirectAdbError> {
+        validate_package_name(package)
+            .map_err(|err| DirectAdbError::InvalidInput(err.to_string()))?;
+        let out = self.shell(&format!("pm path {}", single_quote_sh(package)))?;
+        if parse_pm_path_installed(&out) {
+            return Ok(true);
+        }
+        let lower = out.to_ascii_lowercase();
+        if lower.contains("exception") || lower.contains("error:") {
+            return Err(DirectAdbError::Protocol(out.trim().to_string()));
+        }
+        Ok(false)
+    }
+
+    /// Opens Android Settings App Info for `package` via `APPLICATION_DETAILS_SETTINGS`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DirectAdbError`] if package validation or `am start` fails.
+    pub fn open_app_info(&mut self, package: &str) -> Result<(), DirectAdbError> {
+        validate_package_name(package)
+            .map_err(|err| DirectAdbError::InvalidInput(err.to_string()))?;
+        let data_uri = format!("package:{package}");
+        let out = self.shell(&format!(
+            "am start -W -a android.settings.APPLICATION_DETAILS_SETTINGS -d {}",
+            single_quote_sh(&data_uri)
+        ))?;
+        let lower = out.to_ascii_lowercase();
+        if lower.contains("error:") || lower.contains("exception") {
+            return Err(DirectAdbError::Protocol(out.trim().to_string()));
+        }
+        Ok(())
+    }
+
+    /// Uninstalls an Android package directly via `pm uninstall` (falling back to
+    /// `pm uninstall --user 0`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DirectAdbError`] if package validation or uninstallation fails.
+    pub fn uninstall_package(&mut self, package: &str) -> Result<(), DirectAdbError> {
+        validate_package_name(package)
+            .map_err(|err| DirectAdbError::InvalidInput(err.to_string()))?;
+        let quoted = single_quote_sh(package);
+        let out = self.shell(&format!("pm uninstall {quoted}"))?;
+        if parse_pm_uninstall_succeeded(&out) {
+            return Ok(());
+        }
+        let user_out = self.shell(&format!("pm uninstall --user 0 {quoted}"))?;
+        if parse_pm_uninstall_succeeded(&user_out) {
+            return Ok(());
+        }
+        Err(DirectAdbError::Protocol(format!(
+            "pm uninstall failed: {}; pm uninstall --user 0: {}",
+            out.trim(),
+            user_out.trim()
+        )))
     }
 }
 

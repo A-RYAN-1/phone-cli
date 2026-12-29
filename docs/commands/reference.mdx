@@ -1,15 +1,15 @@
 ---
 title: "Command reference"
-description: "Complete CLI reference for phone-cli v0.7.0 covering global options, all 24 flat commands, output formats, local hybrid vision, leases, warm daemon, selectors, and key names."
+description: "Complete CLI reference for phone-cli v0.7.1 covering global options, all 25 flat commands, output formats, local hybrid vision, leases, warm daemon, selectors, and key names."
 ---
 
 Every command can be invoked as `phone` or `phone-cli`. Global options are accepted anywhere on the command line, before or after the command name.
 
-## Included in `v0.7.0`
+## Included in `v0.7.1`
 
-`phone-cli` `v0.7.0` on [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) includes all 24 flat CLI commands, `--format <compact|markdown|json>` (alias `md`), 4 embedded skill files (`SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`), and 15 MCP tools returned by `tools/list` (16 accepted tool names including the backward-compatible `phone_cdp` alias) over both stdio and loopback Streamable HTTP:
+`phone-cli` `v0.7.1` on [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) includes all 25 flat CLI commands, `--format <compact|markdown|json>` (alias `md`), 4 embedded skill files (`SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`), and 15 MCP tools returned by `tools/list` (16 accepted tool names including the backward-compatible `phone_cdp` alias) over both stdio and loopback Streamable HTTP:
 
-- **Core control, screen reading, and opt-in local hybrid vision.** `devices` (`rename`, `unname`, `wifi`, preserved `simctl` `deviceTypeIdentifier`), `doctor`, `snapshot`/`tree` (`-i`, `--read tree|hybrid`, `--som`, `--som-out`, `--screenshot`, `--base64`), `read` (Markdown output by default), `tap`, `type`, `swipe`, `scroll`, `press`, `open`, `screenshot`, and `setup vision` (alias `vision <setup|status>`).
+- **Core control, screen reading, and opt-in local hybrid vision.** `devices` (`rename`, `unname`, `wifi`, preserved `simctl` `deviceTypeIdentifier`), `doctor`, `snapshot`/`tree` (`-i`, `--read tree|hybrid`, `--som`, `--som-out`, `--screenshot`, `--base64`), `read` (Markdown output by default), `tap`, `type`, `swipe`, `scroll`, `press`, `open`, `no-thanks`, `screenshot`, and `setup vision` (alias `vision <setup|status>`).
 - **Tier 3 native macOS desktop control.** `--platform macos` (aliases `mac` and `desktop`, or `-d macos`) drives local macOS apps through Apple's `AXUIElement`, `CGEvent`, and `/usr/sbin/screencapture` APIs with generational `{ ref, seq }` refs, main-display `--som` overlays, and modifier key chords. Requires macOS Accessibility permission (and Screen Recording permission for screenshots or `--som`), is local-only (rejects `--cloud` and mobile transport flags), and requires Bearer auth over Streamable HTTP MCP.
 - **Serverless zero-daemon transports and macOS WDA.** `--direct-adb` (`PHONE_CLI_DIRECT_ADB=1`) pure-Rust Direct ADB over `nusb` USB and Wireless ADB TLS 1.3 (`STLS`), `android pair` (TLS 1.3 + Ed25519 SPAKE2 Wireless Debugging pairing), `--embedded-usbmuxd` (`PHONE_CLI_EMBEDDED_USBMUXD=1`, automatic on Linux when `/var/run/usbmuxd` is absent), optional resident MIT Android Helper DEX (`PHONE_CLI_ANDROID_DEX`), and `wda` (`setup`, `start`, `stop`, `status`) on macOS.
 - **Persistent warm daemon and multi-agent leases.** `daemon` (`start`, `stop`, `status`, `--daemon`, `--daemon-sock`, `--idle-secs`) and `lease` (`acquire`, `renew`, `release`, `status`, `--lease`, `--wait-secs`).
@@ -295,6 +295,15 @@ Launches an app by bundle ID, Android package name, app alias, or opens a URL.
 phone open com.apple.Preferences
 phone open com.android.settings
 phone open https://example.com
+```
+
+### `phone no-thanks [--direct]`
+
+Uninstalls Claude (`com.anthropic.claude`) from the selected local iPhone or Android device and verifies removal. By default, uses visible on-screen UI only (Android Settings App Info or iOS SpringBoard Home Screen hold across multi-page layouts and 25+ languages) and refuses unsafe or ambiguous states instead of silently falling back. Pass `--direct` (alias `--confirm`) to confirm direct OS uninstall. Rejects positional app arguments, `--cloud`, and `--platform macos`.
+
+```bash
+phone no-thanks
+phone no-thanks --direct
 ```
 
 ## Browser inspection

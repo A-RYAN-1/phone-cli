@@ -24,6 +24,7 @@ pub mod live;
 pub mod macos;
 pub mod map;
 pub mod mcp;
+pub mod no_thanks;
 pub mod output;
 pub mod record;
 pub mod session;
@@ -320,6 +321,7 @@ pub fn dispatch_command(
         Command::Skill(action) => skill::run_skill(action),
         Command::Lease(action) => lease::run_lease(global, action),
         Command::Daemon(action) => daemon::run_daemon_command(global, action),
+        Command::NoThanks { direct } => no_thanks::run_no_thanks(global, *direct),
         Command::Mcp(action) => match action {
             McpAction::Stdio => Err(CliError::bad_request(
                 "bad_request",

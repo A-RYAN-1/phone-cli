@@ -777,6 +777,56 @@ impl InProcessIosNativeDriver {
             .map_err(|e| e.to_string())
     }
 
+    /// Lists installed apps (bundle identifiers and display names) on the connected iOS 27+ device.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error description on connect or service query failure.
+    pub fn list_installed_apps_on(
+        &mut self,
+        device: Option<&str>,
+        ios_host: Option<&RemoteIosHost>,
+    ) -> Result<Vec<lusor_ios_native::InstalledApp>, String> {
+        let session = ensure_native_session(&self.rt, &mut self.session, device, ios_host)?;
+        self.rt
+            .block_on(session.list_installed_apps())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Returns `true` when `bundle_id` is installed on the connected iOS 27+ device.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error description on connect or service query failure.
+    pub fn is_app_installed_on(
+        &mut self,
+        device: Option<&str>,
+        ios_host: Option<&RemoteIosHost>,
+        bundle_id: &str,
+    ) -> Result<bool, String> {
+        let session = ensure_native_session(&self.rt, &mut self.session, device, ios_host)?;
+        self.rt
+            .block_on(session.is_app_installed(bundle_id))
+            .map_err(|e| e.to_string())
+    }
+
+    /// Uninstalls `bundle_id` on the connected iOS 27+ device via `installation_proxy` / `CoreDevice`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error description on connect or uninstall failure.
+    pub fn uninstall_app_on(
+        &mut self,
+        device: Option<&str>,
+        ios_host: Option<&RemoteIosHost>,
+        bundle_id: &str,
+    ) -> Result<(), String> {
+        let session = ensure_native_session(&self.rt, &mut self.session, device, ios_host)?;
+        self.rt
+            .block_on(session.uninstall_app(bundle_id))
+            .map_err(|e| e.to_string())
+    }
+
     /// Opens or reuses the live `WebInspector` RSD client and wraps it as a
     /// [`LiveWebInspectorTransport`] for [`crate::browser_bridge::BrowserBridgeServer`].
     ///
@@ -2005,6 +2055,69 @@ impl NativeIosDriver {
                 .long_press_on(device, ios_host.as_ref(), point, duration_ms),
             Self::External(_) => {
                 Err("external iOS driver does not support built-in native long-press".to_string())
+            }
+        }
+    }
+
+    /// Lists installed apps on in-process iOS 27+ drivers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the driver is external or the query fails.
+    pub fn list_installed_apps(
+        &mut self,
+        device: Option<&str>,
+    ) -> Result<Vec<lusor_ios_native::InstalledApp>, String> {
+        match self {
+            Self::InProcess { driver, ios_host } => {
+                driver.list_installed_apps_on(device, ios_host.as_ref())
+            }
+            Self::SharedInProcess { driver, ios_host } => {
+                borrow_shared_driver(driver)?.list_installed_apps_on(device, ios_host.as_ref())
+            }
+            Self::External(_) => Err(
+                "external iOS driver does not support built-in installed-app listing".to_string(),
+            ),
+        }
+    }
+
+    /// Checks whether `bundle_id` is installed on in-process iOS 27+ drivers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the driver is external or the query fails.
+    pub fn is_app_installed(
+        &mut self,
+        device: Option<&str>,
+        bundle_id: &str,
+    ) -> Result<bool, String> {
+        match self {
+            Self::InProcess { driver, ios_host } => {
+                driver.is_app_installed_on(device, ios_host.as_ref(), bundle_id)
+            }
+            Self::SharedInProcess { driver, ios_host } => borrow_shared_driver(driver)?
+                .is_app_installed_on(device, ios_host.as_ref(), bundle_id),
+            Self::External(_) => Err(
+                "external iOS driver does not support built-in installed-app lookup".to_string(),
+            ),
+        }
+    }
+
+    /// Uninstalls `bundle_id` directly on in-process iOS 27+ drivers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the driver is external or uninstallation fails.
+    pub fn uninstall_app(&mut self, device: Option<&str>, bundle_id: &str) -> Result<(), String> {
+        match self {
+            Self::InProcess { driver, ios_host } => {
+                driver.uninstall_app_on(device, ios_host.as_ref(), bundle_id)
+            }
+            Self::SharedInProcess { driver, ios_host } => {
+                borrow_shared_driver(driver)?.uninstall_app_on(device, ios_host.as_ref(), bundle_id)
+            }
+            Self::External(_) => {
+                Err("external iOS driver does not support built-in app uninstallation".to_string())
             }
         }
     }

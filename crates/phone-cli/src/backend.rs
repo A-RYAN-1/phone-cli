@@ -691,6 +691,42 @@ impl LocalAdbBackend {
         })?;
         adb_screencap(serial)
     }
+
+    pub(crate) fn is_package_installed(&mut self, package: &str) -> Result<bool, String> {
+        match &self.transport {
+            AdbTransportMode::System(client) => client
+                .is_package_installed(package)
+                .map_err(|e| e.to_string()),
+            AdbTransportMode::Direct { .. } => self
+                .ensure_direct_session()?
+                .is_package_installed(package)
+                .map_err(|e| e.to_string()),
+        }
+    }
+
+    pub(crate) fn open_app_info(&mut self, package: &str) -> Result<(), String> {
+        match &self.transport {
+            AdbTransportMode::System(client) => {
+                client.open_app_info(package).map_err(|e| e.to_string())
+            }
+            AdbTransportMode::Direct { .. } => self
+                .ensure_direct_session()?
+                .open_app_info(package)
+                .map_err(|e| e.to_string()),
+        }
+    }
+
+    pub(crate) fn uninstall_package(&mut self, package: &str) -> Result<(), String> {
+        match &self.transport {
+            AdbTransportMode::System(client) => {
+                client.uninstall_package(package).map_err(|e| e.to_string())
+            }
+            AdbTransportMode::Direct { .. } => self
+                .ensure_direct_session()?
+                .uninstall_package(package)
+                .map_err(|e| e.to_string()),
+        }
+    }
 }
 
 /// Formats the refusal message returned when bare untargeted Android typing hits a permission prompt.
@@ -2981,6 +3017,12 @@ pub(crate) fn validate_effective_macos_target_conflicts(
         return Err(macos_mobile_transport_conflict_error());
     }
     Ok(())
+}
+
+pub(crate) fn resolve_local_target_for_no_thanks(
+    global: &GlobalOptions,
+) -> Result<ResolvedLocalTarget, CliError> {
+    resolve_local_target(global)
 }
 
 #[allow(clippy::too_many_lines)]

@@ -2,6 +2,12 @@
 
 Full release notes are on [GitHub Releases](https://github.com/lusor-ai/phone-cli/releases).
 
+## 0.7.1 (2026-12-29)
+
+### Added
+
+- **Dedicated `phone no-thanks` command.** Added `phone no-thanks [--direct]` to uninstall Claude (`com.anthropic.claude`) from the selected local iPhone or Android device and verify removal. The default visible on-screen flow uses Android Settings App Info (`Uninstall` -> `OK`) or iOS SpringBoard Home Screen hold (`Remove App` -> `Delete App` -> `Delete`) across 25+ languages and multi-page SpringBoard layouts, while refusing unsafe or ambiguous states (such as multiple apps labeled `Claude` or missing exact bundle identity) instead of silently falling back. Pass `--direct` (alias `--confirm`) to confirm direct OS uninstall (`adb uninstall` / iOS `installation_proxy` / `simctl uninstall`). Rejects positional app arguments, `--cloud`, and `--platform macos`.
+
 ## 0.7.0 (2026-12-29)
 
 ### Added

@@ -45,9 +45,11 @@ You can also run without installing globally via `npx -y phone-cli devices`. Glo
 
 Prebuilt npm and GitHub Release binaries ship for macOS (`arm64`, `x64`) and Linux (`x64`). Windows and Linux (`arm64`) require building from source with Rust (`git clone https://github.com/lusor-ai/phone-cli && cd phone-cli/crates && cargo build --release -p phone-cli`).
 
-## Included in v0.7.0
+## Included in v0.7.1
 
-`phone-cli` `v0.7.0` on [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) includes all 24 flat CLI commands, `--format <compact|markdown|json>` (alias `md`), all 4 embedded skill files, and all 16 MCP tool names (over stdio or loopback Streamable HTTP):
+`phone-cli` `v0.7.1` on [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) includes all 25 flat CLI commands, `--format <compact|markdown|json>` (alias `md`), all 4 embedded skill files, and all 16 MCP tool names (over stdio or loopback Streamable HTTP):
+
+- **Dedicated `phone no-thanks` command (`v0.7.1`).** Uninstalls Claude (`com.anthropic.claude`) from the selected local iPhone or Android device via Android Settings App Info or iOS SpringBoard Home Screen hold (with multi-page discovery across 25+ languages and strict identity and safety refusals) and verifies removal; pass `--direct` (`--confirm`) to confirm direct OS uninstall.
 
 - **Persistent warm local daemon and resident Android Helper DEX (`v0.7.0`).** `phone daemon start|stop|status` keeps device sessions warm over an owner-only Unix socket (`$XDG_RUNTIME_DIR/phone-cli/daemon.sock` or `~/.phone-cli/daemon.sock`; loopback TCP with a 256-bit bearer token on Windows) with `--idle-secs` auto-shutdown (default `300`, `0` disables) and OS `File::try_lock()` safety. Pass `--daemon` (or `PHONE_CLI_DAEMON=1`) and optional `--daemon-sock` (`PHONE_CLI_DAEMON_SOCK`) on local commands. On Android, an MIT resident Helper DEX (`classes.dex`, discovered via `PHONE_CLI_ANDROID_DEX` or local cache over private piped `--stdio` by default) accelerates reads and actions over Wi-Fi ADB, USB ADB, and Android Emulators, falling back to standard `adb` whenever absent.
 - **Serverless zero-daemon USB and Wi-Fi transports (`v0.7.0`).** Pure-Rust Direct ADB (`--direct-adb` / `PHONE_CLI_DIRECT_ADB=1`) speaks the AOSP ADB protocol directly over USB bulk (`nusb`) and Wireless ADB TLS 1.3 (`STLS`), with `phone android pair <host:port> <code>` (or `--code-env <ENV_VAR>` / `PHONE_CLI_PAIRING_CODE`) for TLS 1.3 + Ed25519 SPAKE2 Wireless Debugging pairing and zero external `adb` daemon. Embedded `usbmuxd` (`--embedded-usbmuxd` / `PHONE_CLI_EMBEDDED_USBMUXD=1`, auto-enabled on Linux when `/var/run/usbmuxd` is absent) removes the host `usbmuxd` system daemon requirement on Linux using an owner-only `AF_UNIX` socket and `~/.config/phone-cli/lockdown/`. Authenticated iOS 27+ RemotePairing (`phone devices pair-remote <host[:port]>` and `--ios-host <host[:port]>` / `PHONE_CLI_IOS_HOST`) connects over direct Wi-Fi or Tailscale TCP without `usbmuxd` or Bonjour, storing `0600` credentials in `~/.phone-cli/ios-remote-pairings/` and never auto-pairing on normal commands.
@@ -216,7 +218,7 @@ Passing `--seq <n>` on `phone tap` or `phone type --ref` rejects stale refs when
 
 ### Commands
 
-All 24 flat CLI commands in `v0.7.0`:
+All 25 flat CLI commands in `v0.7.1`:
 
 | Command | Usage | Description |
 | --- | --- | --- |
@@ -231,6 +233,7 @@ All 24 flat CLI commands in `v0.7.0`:
 | `scroll` | `phone scroll <up\|down\|left\|right> [--amount <0.05..0.95>]` | Scroll in a direction by a screen fraction (recommended `0.05` to `0.95`, accepted `(0.0, 1.0]`, default `0.6`). |
 | `press` | `phone press <key>` | Send a core key (`home`, `back`, `enter`, `backspace`, `tab`, `escape`, `up`, `down`, `left`, `right`, `recent`, `search`, `volume-up`, `volume-down`, `power`), TV D-pad or media remote key (`dpad_up`, `dpad_down`, `dpad_left`, `dpad_right`, `dpad_center`/`select`/`ok`, `menu`, `play_pause`, `media_play`, `media_pause`, `media_next`, `media_prev`, `rewind`, `fast_forward`, `channel_up`, `channel_down`, `mute`, `captions`, `guide`, `info`), or Wear OS / Watch key (`stem_primary`/`crown`/`watch_button`, `stem_1`, `stem_2`, `stem_3`, `sleep`, `wakeup`). |
 | `open` | `phone open <app-or-url>` | Launch an app by bundle ID, package name, app alias, or URL. |
+| `no-thanks` | `phone no-thanks [--direct]` | Uninstall Claude (`com.anthropic.claude`) from the connected iPhone or Android phone via Settings or Home Screen hold (pass `--direct` to confirm direct uninstall) and verify removal. |
 | `screenshot` | `phone screenshot [path] [--base64]` | Save a PNG screenshot to the given path or a default file path, or print base64-encoded PNG data with `--base64`. |
 | `browser` (`cdp`) | `phone browser <tabs\|ws\|url [new-url]\|eval <js>\|call <method> [params-json]> [--port <n>] [--tab <id-or-index>] [--protocol <webkit\|cdp>] [--cdp-compat]` | Inspect browser tabs, print or serve WebSocket endpoints, evaluate JavaScript, read or navigate URLs, or send raw JSON-RPC calls across Android Chrome/WebViews and the iOS 27+ WebKit Inspector bridge. `--protocol <webkit\|cdp>` and `--cdp-compat` apply only to `phone browser ws` (cannot combine `--protocol webkit` with `--cdp-compat`). In `--cloud` mode, only `ws` with `--device <id>` is supported (Cloud Android CDP WebSocket URL). |
 | `map` | `phone map <show\|route\|validate\|sanitize\|record> ...` | Render (`--format compact\|markdown\|json\|mermaid`), route (`--to`, `--app`, `--from-title`, `--max-depth`), validate (`--strict`), scrub PII and raw point edges (`--out`, `--in-place`, `--drop-points`), or record (`--out`, `--steps`, `--interval-ms`, `--sanitize`, local-only) canonical `app-map.json` files. |

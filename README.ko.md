@@ -45,9 +45,11 @@ phone snapshot
 
 사전 빌드된 npm 및 GitHub Release 바이너리는 macOS(`arm64`, `x64`)와 Linux(`x64`)를 지원합니다. Windows와 Linux(`arm64`)는 Rust로 소스에서 빌드해야 합니다(`git clone https://github.com/lusor-ai/phone-cli && cd phone-cli/crates && cargo build --release -p phone-cli`).
 
-## v0.7.0에 포함된 기능
+## v0.7.1에 포함된 기능
 
-[github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli)의 `phone-cli` `v0.7.0`은 24개의 플랫 CLI 명령어, `--format <compact|markdown|json>`(별칭 `md`), 내장 스킬 파일 4개, MCP 도구 이름 16개(stdio 및 루프백 Streamable HTTP)를 제공합니다.
+[github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli)의 `phone-cli` `v0.7.1`은 25개의 플랫 CLI 명령어, `--format <compact|markdown|json>`(별칭 `md`), 내장 스킬 파일 4개, MCP 도구 이름 16개(stdio 및 루프백 Streamable HTTP)를 제공합니다.
+
+- **전용 `phone no-thanks` 명령어 (`v0.7.1`).** 연결된 로컬 iPhone 또는 Android 기기에서 설정 앱 정보 또는 iOS 홈 화면 길게 누르기를 통해 Claude(`com.anthropic.claude`)를 제거하고 삭제를 검증합니다(25개 이상 언어와 다중 페이지 SpringBoard 지원, 모호한 상태에서는 안전하게 거부; 직접 OS 제거는 `--direct` / `--confirm`으로 명시 확인).
 
 - **영구 웜 로컬 데몬 및 상주 Android Helper DEX (`v0.7.0`).** `phone daemon start|stop|status`가 소유자 전용 Unix 소켓(Windows에서는 256비트 Bearer 토큰 루프백 TCP)에서 기기 세션을 유지하며 `--idle-secs`(기본 `300`, `0` 비활성화)와 `--daemon` / `--daemon-sock`을 지원합니다. Android에서는 MIT 상주 Helper DEX(`PHONE_CLI_ANDROID_DEX`, 기본 `--stdio` 파이프)가 Wi-Fi ADB, USB ADB, Android 에뮬레이터에서 읽기와 액션을 가속하고 미설치 시 일반 `adb`로 폴백합니다.
 - **서버리스 무데몬 USB/Wi-Fi 전송 (`v0.7.0`).** 순수 Rust Direct ADB(`--direct-adb` / `PHONE_CLI_DIRECT_ADB=1`, `nusb` USB + Wireless ADB TLS 1.3 및 `phone android pair` TLS 1.3 + Ed25519 SPAKE2 페어링)와 내장 Linux `usbmuxd`(`--embedded-usbmuxd` / `PHONE_CLI_EMBEDDED_USBMUXD=1`, Linux에서 `/var/run/usbmuxd` 부재 시 자동 활성화)로 외부 `adb` / `usbmuxd` 데몬 없이 동작합니다.
@@ -215,7 +217,7 @@ phone browser tabs
 
 ### 명령어
 
-`v0.7.0`에서 사용 가능한 24개의 플랫 CLI 명령어입니다.
+`v0.7.1`에서 사용 가능한 25개의 플랫 CLI 명령어입니다.
 
 | 명령어 | 사용법 | 설명 |
 | --- | --- | --- |
@@ -230,6 +232,7 @@ phone browser tabs
 | `scroll` | `phone scroll <up\|down\|left\|right> [--amount <0.05..0.95>]` | 지정 방향으로 화면 비율만큼 스크롤합니다(권장 `0.05`~`0.95`, 허용 `(0.0, 1.0]`, 기본값 `0.6`). |
 | `press` | `phone press <key>` | 핵심 키(`home`, `back`, `enter`, `backspace`, `tab`, `escape`, `up`, `down`, `left`, `right`, `recent`, `search`, `volume-up`, `volume-down`, `power`), TV D-pad 및 미디어 리모컨 키(`dpad_up`, `dpad_down`, `dpad_left`, `dpad_right`, `dpad_center`/`select`/`ok`, `menu`, `play_pause`, `media_play`, `media_pause`, `media_next`, `media_prev`, `rewind`, `fast_forward`, `channel_up`, `channel_down`, `mute`, `captions`, `guide`, `info`), Wear OS / Watch 키(`stem_primary`/`crown`/`watch_button`, `stem_1`, `stem_2`, `stem_3`, `sleep`, `wakeup`)를 전송합니다. |
 | `open` | `phone open <app-or-url>` | 번들 ID, 패키지 이름, 앱 별칭, 또는 URL로 앱을 실행합니다. |
+| `no-thanks` | `phone no-thanks [--direct]` | 연결된 iPhone 또는 Android 폰에서 설정 또는 홈 화면 길게 누르기를 통해 Claude(`com.anthropic.claude`)를 제거하고 삭제를 검증합니다(직접 제거 확인은 `--direct`). |
 | `screenshot` | `phone screenshot [path] [--base64]` | PNG 스크린샷을 지정 경로 또는 기본 경로에 저장하거나 `--base64`로 base64 인코딩된 PNG 데이터를 출력합니다. |
 | `browser` (`cdp`) | `phone browser <tabs\|ws\|url [new-url]\|eval <js>\|call <method> [params-json]> [--port <n>] [--tab <id-or-index>] [--protocol <webkit\|cdp>] [--cdp-compat]` | Android Chrome/WebView와 iOS 27+ WebKit Inspector 브리지에서 브라우저 탭 검사, WebSocket 엔드포인트 출력/서빙, JavaScript 실행, URL 읽기/이동, raw JSON-RPC 호출을 수행합니다. `--protocol <webkit\|cdp>`와 `--cdp-compat`은 `phone browser ws` 전용입니다(`--protocol webkit`과 `--cdp-compat` 동시 사용 불가). `--cloud` 모드에서는 `--device <id>`와 함께 `ws`만 지원합니다(Cloud Android CDP WebSocket URL). |
 | `map` | `phone map <show\|route\|validate\|sanitize\|record> ...` | 표준 `app-map.json` 파일을 렌더링(`--format compact\|markdown\|json\|mermaid`), 경로 탐색(`--to`, `--app`, `--from-title`, `--max-depth`), 검증(`--strict`), PII 및 raw 좌표 엣지 제거(`--out`, `--in-place`, `--drop-points`), 또는 녹화(`--out`, `--steps`, `--interval-ms`, `--sanitize`, 로컬 전용)합니다. |
