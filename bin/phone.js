@@ -7,12 +7,12 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const pkg = require("../package.json");
 const RAW_VERSION_OVERRIDE =
   process.env.PHONE_CLI_VERSION && process.env.PHONE_CLI_VERSION.trim();
 const RAW_BASE_URL_OVERRIDE =
   process.env.PHONE_CLI_BASE_URL && process.env.PHONE_CLI_BASE_URL.trim();
-const VERSION = RAW_VERSION_OVERRIDE || pkg.version || "0.6.1";
+const DEFAULT_BINARY_VERSION = "0.7.0";
+const VERSION = RAW_VERSION_OVERRIDE || DEFAULT_BINARY_VERSION;
 const REPO_BASE =
   RAW_BASE_URL_OVERRIDE ||
   "https://github.com/lusor-ai/phone-cli/releases/download";

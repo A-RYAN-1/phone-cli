@@ -28,6 +28,8 @@ mod front;
 mod hid;
 mod pairing;
 mod pasteboard;
+/// Explicit, user-approved iOS 27+ RemotePairing transport over Wi-Fi and Tailscale.
+pub mod remote_pairing;
 mod stream;
 /// Apple WebInspector RSD client for Safari and WKWebView CDP inspection.
 pub mod webinspector;
@@ -66,6 +68,12 @@ pub use idevice::ReadWrite;
 use pairing::quiet;
 pub use pairing::{DefaultPairingStore, FilePairingStore, PairingStore, UsbmuxdStore};
 pub use pasteboard::NO_PASTEBOARD_SERVICE;
+pub use remote_pairing::{
+    DEFAULT_REMOTE_PAIRING_PORT, REMOTE_PAIRING_DIR_ENV, RemoteDoctorReport, RemoteIosHost,
+    RemotePairOutcome, RemotePairingRecord, RemotePairingStore, doctor_remote,
+    list_remote_pairings, pair_remote, parse_remote_ios_host, remote_net_opener,
+    seed_remote_pairing_usb, validate_remote_pin,
+};
 pub use stream::AccessUnit;
 pub use webinspector::{
     TargetFrame, WEBINSPECTOR_RSD_SERVICES, WebInspectorClient, WebTarget, parse_target_frame,
@@ -146,9 +154,57 @@ impl Error {
 /// Result alias using [`Error`].
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Returns `true` when a CoreDevice `DeviceError` detail string reports Apple
+/// CoreDevice error `9022` (an active phone or VoIP call blocking display stream setup).
+pub(crate) fn is_coredevice_9022_detail(detail: &str) -> bool {
+    if detail.contains("Integer(9022)") {
+        return true;
+    }
+    let lower = detail.to_ascii_lowercase();
+    (lower.contains("coredevice") || lower.contains("nscode") || lower.contains("code"))
+        && contains_decimal_token(detail, "9022")
+}
+
+fn contains_decimal_token(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let nlen = needle.len();
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let abs = start + pos;
+        let before_ok = abs == 0 || !bytes[abs - 1].is_ascii_digit();
+        let after_ok = abs + nlen >= bytes.len() || !bytes[abs + nlen].is_ascii_digit();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + nlen;
+    }
+    false
+}
+
+/// Maps Apple CoreDevice error `9022` (active phone or VoIP call blocking display
+/// stream setup) into a structured `call_in_progress` error.
+pub(crate) fn map_coredevice_error(err: &idevice::IdeviceError) -> Option<Error> {
+    if let idevice::IdeviceError::CoreDevice(
+        idevice::services::core_device::CoreDeviceError::DeviceError(detail),
+    ) = err
+        && is_coredevice_9022_detail(detail)
+    {
+        return Some(Error::new(
+            "call_in_progress",
+            "cannot start iOS display stream while a phone or VoIP call is active (CoreDevice error 9022); end the call and retry",
+        ));
+    }
+    None
+}
+
 /// A transport/protocol failure with its context.
 pub(crate) fn tx(ctx: &str) -> impl FnOnce(idevice::IdeviceError) -> Error + '_ {
-    move |e| Error::new("transport", format!("{ctx}: {e:?}"))
+    move |e| {
+        if let Some(mapped) = map_coredevice_error(&e) {
+            return mapped;
+        }
+        Error::new("transport", format!("{ctx}: {e:?}"))
+    }
 }
 
 pub(crate) async fn bounded<T>(
@@ -432,7 +488,7 @@ pub struct WifiEnableReport {
     pub warning: Option<String>,
 }
 
-fn pick_usb_device(devices: Vec<UsbmuxdDevice>, udid: &str) -> Result<UsbmuxdDevice> {
+pub(crate) fn pick_usb_device(devices: Vec<UsbmuxdDevice>, udid: &str) -> Result<UsbmuxdDevice> {
     let mut seen_non_usb = false;
     for dev in devices {
         if !same_udid(&dev.udid, udid) {
@@ -1245,13 +1301,25 @@ async fn connect_network<S: PairingStore>(
     } = net;
     let adapter = idevice::tcp::adapter::Adapter::new(Box::new(stream), client_ip, server_ip);
     let mut conn = bounded("tunnel", STEP_TIMEOUT, rsd(adapter, rsd_port)).await?;
+    let rsd_udid = conn
+        .1
+        .properties
+        .get("UniqueDeviceID")
+        .and_then(|v| v.as_string());
+    if let Some(paired_udid) = remote_pairing::keepalive_expected_udid(keepalive.as_ref()) {
+        match rsd_udid {
+            Some(got) if same_udid(got, paired_udid) => {}
+            Some(got) => {
+                return Err(Error::new(
+                    "peer_identity_mismatch",
+                    format!("the tunnel reached iPhone {got}, not paired UDID {paired_udid}"),
+                ));
+            }
+            None => log::warn!("RSD gave no UniqueDeviceID; identity rests on pair-verify"),
+        }
+    }
     if let Some(want) = opts.udid.as_deref() {
-        match conn
-            .1
-            .properties
-            .get("UniqueDeviceID")
-            .and_then(|v| v.as_string())
-        {
+        match rsd_udid {
             Some(got) if same_udid(got, want) => {}
             Some(got) => {
                 return Err(Error::new(
@@ -1442,6 +1510,8 @@ async fn probe_uhid(u: &mut Hid) -> Result<()> {
     .await
 }
 
+pub(crate) const NO_USB_OR_WIFI_DEVICE_MESSAGE: &str = "no iPhone found via usbmuxd (USB or Wi-Fi); for Wi-Fi or Tailscale RemotePairing, pair with `phone devices pair-remote <host>` and connect with `--ios-host <host>`";
+
 async fn pick(udid: Option<&str>) -> Result<UsbmuxdDevice> {
     let all = list_raw_devices().await?;
     let mut deduped: Vec<UsbmuxdDevice> = Vec::new();
@@ -1467,10 +1537,7 @@ async fn pick(udid: Option<&str>) -> Result<UsbmuxdDevice> {
                 )
             }),
         None => match deduped.len() {
-            0 => Err(Error::new(
-                "no_device",
-                "no iPhone found via usbmuxd (USB or Wi-Fi); for a Tailscale/RemotePairing tunnel pass ConnectOptions::network",
-            )),
+            0 => Err(Error::new("no_device", NO_USB_OR_WIFI_DEVICE_MESSAGE)),
             1 => Ok(deduped.remove(0)),
             n => Err(Error::new(
                 "no_device",
@@ -1528,7 +1595,7 @@ async fn session_info(dev: &UsbmuxdDevice, pf: &PairingFile) -> Result<PhoneInfo
 
 /// Identity, Developer Mode and screen size from a lockdown that answers
 /// session values: a USB session, or the trusted lockdown over RSD.
-async fn lockdown_info(ld: &mut LockdownClient) -> Result<PhoneInfo> {
+pub(crate) async fn lockdown_info(ld: &mut LockdownClient) -> Result<PhoneInfo> {
     let v = ld.get_value(None, None).await.map_err(tx("get_value"))?;
     let itunes = ld
         .get_value(None, Some("com.apple.mobile.iTunes"))
@@ -1595,7 +1662,7 @@ pub(crate) async fn tunnel(dev: &UsbmuxdDevice, pf: &PairingFile) -> Result<Conn
 }
 
 /// The userspace TCP stack over a tunnel, and the RSD handshake on `port`.
-async fn rsd(mut adapter: idevice::tcp::adapter::Adapter, port: u16) -> Result<Conn> {
+pub(crate) async fn rsd(mut adapter: idevice::tcp::adapter::Adapter, port: u16) -> Result<Conn> {
     adapter.set_send_window(256 * 1024);
     adapter.set_mss(1400);
     let mut tcp = adapter.to_async_handle();
@@ -3048,6 +3115,29 @@ mod tests {
             let link_store = FilePairingStore::new(&link_dir);
             assert!(link_store.get("00008110-001A2B3C").await.is_err());
             assert!(link_store.put("00008110-001A2B3C", b"x").await.is_err());
+
+            // Refuse intermediate directory symlinks (both uncreated and existing leaf dirs).
+            let real_parent = tmp.path().join("real-parent");
+            std::fs::create_dir_all(real_parent.join("existing-leaf")).unwrap();
+            let sym_parent = tmp.path().join("sym-parent");
+            symlink(&real_parent, &sym_parent).unwrap();
+
+            let nested_new = FilePairingStore::new(sym_parent.join("nested-new").join("pairings"));
+            assert!(nested_new.get("00008110-001A2B3C").await.is_err());
+            assert!(nested_new.put("00008110-001A2B3C", b"x").await.is_err());
+            assert!(
+                !real_parent.join("nested-new").exists(),
+                "must never create subdirectories through an intermediate symlink"
+            );
+
+            let nested_existing = FilePairingStore::new(sym_parent.join("existing-leaf"));
+            assert!(nested_existing.get("00008110-001A2B3C").await.is_err());
+            assert!(
+                nested_existing
+                    .put("00008110-001A2B3C", b"x")
+                    .await
+                    .is_err()
+            );
         }
     }
 
@@ -3079,6 +3169,18 @@ mod tests {
         assert!(pairing::get_non_unix(&rel, "00008110-001A2B3C").is_err());
         assert!(pairing::put_non_unix(&store, "../bad", b"x").is_err());
 
+        // Refusing a non-regular destination must leave the target intact and clean up temp files.
+        let dir_dest = store_dir.join("DIR-DEST.plist");
+        std::fs::create_dir(&dir_dest).unwrap();
+        assert!(pairing::put_non_unix(&store, "DIR-DEST", b"x").is_err());
+        assert!(dir_dest.is_dir());
+        let leftover_tmps: Vec<_> = std::fs::read_dir(&store_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftover_tmps.is_empty());
+
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
@@ -3088,6 +3190,23 @@ mod tests {
             symlink(&target, &link_record).unwrap();
             assert!(pairing::get_non_unix(&store, "SYMLINK-WIN").is_err());
             assert!(pairing::put_non_unix(&store, "SYMLINK-WIN", b"x").is_err());
+            assert_eq!(std::fs::read(&target).unwrap(), b"secret");
+
+            // Refuse intermediate directory symlinks on the non-Unix path too.
+            let real_parent = tmp.path().join("real-parent-win");
+            std::fs::create_dir_all(real_parent.join("existing-leaf")).unwrap();
+            let sym_parent = tmp.path().join("sym-parent-win");
+            symlink(&real_parent, &sym_parent).unwrap();
+
+            let nested_new =
+                FilePairingStore::new(sym_parent.join("nested-new").join("pairings-win"));
+            assert!(pairing::get_non_unix(&nested_new, "00008110-001A2B3C").is_err());
+            assert!(pairing::put_non_unix(&nested_new, "00008110-001A2B3C", b"x").is_err());
+            assert!(!real_parent.join("nested-new").exists());
+
+            let nested_existing = FilePairingStore::new(sym_parent.join("existing-leaf"));
+            assert!(pairing::get_non_unix(&nested_existing, "00008110-001A2B3C").is_err());
+            assert!(pairing::put_non_unix(&nested_existing, "00008110-001A2B3C", b"x").is_err());
         }
     }
 
@@ -3289,5 +3408,53 @@ mod tests {
         assert!(xml.contains("from-identity"));
         assert!(xml.contains("InfoOnlyKey"));
         assert!(xml.contains("from-info"));
+    }
+
+    #[test]
+    fn coredevice_error_9022_maps_to_call_in_progress() {
+        let apple_plist_err = idevice::IdeviceError::CoreDevice(
+            idevice::services::core_device::CoreDeviceError::DeviceError(
+                r#"Dictionary({"code": Integer(9022), "domain": String("com.apple.dt.CoreDeviceError"), "userInfo": Dictionary({"NSLocalizedDescription": String("Cannot mirror screen during an active call")})})"#.to_string(),
+            ),
+        );
+        let mapped = tx("video startMediaStream")(apple_plist_err);
+        assert_eq!(mapped.code, "call_in_progress");
+        assert!(mapped.message.contains("phone or VoIP call"));
+        assert!(mapped.message.contains("9022"));
+
+        let nscode_err = idevice::IdeviceError::CoreDevice(
+            idevice::services::core_device::CoreDeviceError::DeviceError(
+                "com.apple.dt.CoreDeviceError code=9022".to_string(),
+            ),
+        );
+        assert_eq!(
+            tx("audio startMediaStream")(nscode_err).code,
+            "call_in_progress"
+        );
+
+        // Adjacent digits like 19022 or 90220 must not false-positive.
+        let other_code = idevice::IdeviceError::CoreDevice(
+            idevice::services::core_device::CoreDeviceError::DeviceError(
+                r#"Dictionary({"code": Integer(19022), "domain": String("com.apple.dt.CoreDeviceError")})"#.to_string(),
+            ),
+        );
+        assert_eq!(tx("video startMediaStream")(other_code).code, "transport");
+
+        let unrelated = idevice::IdeviceError::CoreDevice(
+            idevice::services::core_device::CoreDeviceError::DeviceError(
+                r#"Dictionary({"code": Integer(90220), "domain": String("com.apple.dt.CoreDeviceError")})"#.to_string(),
+            ),
+        );
+        assert_eq!(tx("video startMediaStream")(unrelated).code, "transport");
+    }
+
+    #[test]
+    fn cli_facing_error_and_doctor_copy_never_leak_rust_api_names() {
+        assert!(!NO_USB_OR_WIFI_DEVICE_MESSAGE.contains("ConnectOptions::network"));
+        assert!(NO_USB_OR_WIFI_DEVICE_MESSAGE.contains("pair-remote"));
+        assert!(NO_USB_OR_WIFI_DEVICE_MESSAGE.contains("--ios-host"));
+        assert!(!doctor::DOCTOR_EMPTY_SUMMARY.contains("ConnectOptions::network"));
+        assert!(doctor::DOCTOR_EMPTY_SUMMARY.contains("pair-remote"));
+        assert!(doctor::DOCTOR_EMPTY_SUMMARY.contains("--ios-host"));
     }
 }

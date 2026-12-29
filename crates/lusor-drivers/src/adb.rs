@@ -19,9 +19,21 @@ use thiserror::Error;
 
 use crate::uiautomator::{has_active_window, parse_uiautomator_hierarchy, ScreenSize};
 
+const START_ADB_HINT: &str = "Start the adb server (adb start-server) and reconnect your Android phone over Wi-Fi (adb connect or Wireless Debugging), USB, or an Android Emulator.";
 const DEFAULT_ADB_TIMEOUT: Duration = Duration::from_secs(20);
 const FORM_FACTOR_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+const FOREGROUND_APP_TIMEOUT: Duration = Duration::from_secs(3);
 const FORM_FACTOR_PROBE_CMD: &str = r#"echo "ch=$(getprop ro.build.characteristics)"; echo "mf=$(getprop ro.product.manufacturer)"; echo "md=$(getprop ro.product.model)"; pm list features 2>/dev/null"#;
+/// Fixed `adb shell` command that reads the current resumed Android activity.
+pub const ANDROID_FOREGROUND_COMMAND: &str =
+    "dumpsys activity activities | grep -m1 -E 'topResumedActivity=|mResumedActivity:'";
+/// Android system packages that host runtime permission prompts.
+pub const ANDROID_PERMISSION_PROMPT_PACKAGES: &[&str] = &[
+    "com.google.android.permissioncontroller",
+    "com.android.permissioncontroller",
+    "com.google.android.packageinstaller",
+    "com.android.packageinstaller",
+];
 const MAX_ADB_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 const CLEAR_FALLBACK_DEL_COUNT: usize = 200;
 const MAX_URL_CHARS: usize = 4_096;
@@ -108,6 +120,25 @@ pub enum AdbError {
     /// Output from `adb` could not be parsed.
     #[error("failed to parse adb output: {0}")]
     Parse(String),
+    /// Bare untargeted typing was refused because an Android permission prompt is in front.
+    #[error("{}", android_permission_prompt_type_error(package))]
+    PermissionPrompt {
+        /// Foreground Android package name of the active permission prompt.
+        package: String,
+    },
+}
+
+impl AdbError {
+    /// Returns a recovery step when the error names a cause that has its own.
+    #[must_use]
+    pub fn recovery_hint(&self) -> Option<&'static str> {
+        match self {
+            Self::CommandFailed { detail, .. } if detail.contains("Address already in use") => Some(
+                "Another program is using the adb server's port (5037 by default). Stop that program, then re-run lusor doctor.",
+            ),
+            _ => None,
+        }
+    }
 }
 
 /// Physical or virtual device form factor.
@@ -845,6 +876,116 @@ pub fn classify_apple_device(
     None
 }
 
+fn is_pkg_segment_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn is_activity_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$')
+}
+
+fn parse_foreground_component(stdout: &str, include_activity: bool) -> Option<&str> {
+    let bytes = stdout.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i + 3 < len {
+        if bytes[i] != b' ' || bytes[i + 1] != b'u' {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 2;
+        let digits_start = j;
+        while j < len && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j == digits_start || j >= len || bytes[j] != b' ' {
+            i += 1;
+            continue;
+        }
+        j += 1;
+        let pkg_start = j;
+        while j < len && is_pkg_segment_byte(bytes[j]) {
+            j += 1;
+        }
+        if j == pkg_start {
+            i += 1;
+            continue;
+        }
+        let mut dots = 0usize;
+        let mut pkg_ok = true;
+        while j < len && bytes[j] == b'.' {
+            j += 1;
+            let next_seg_start = j;
+            while j < len && is_pkg_segment_byte(bytes[j]) {
+                j += 1;
+            }
+            if j == next_seg_start {
+                pkg_ok = false;
+                break;
+            }
+            dots += 1;
+        }
+        if !pkg_ok || dots == 0 || j >= len || bytes[j] != b'/' {
+            i += 1;
+            continue;
+        }
+        let slash_pos = j;
+        if !include_activity {
+            return Some(&stdout[pkg_start..slash_pos]);
+        }
+        j += 1;
+        let act_start = j;
+        while j < len && is_activity_byte(bytes[j]) {
+            j += 1;
+        }
+        if j > act_start {
+            return Some(&stdout[pkg_start..j]);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Parses the foreground Android package name from `dumpsys activity activities` output.
+///
+/// Matches ` u<digits> <package>/` where `<package>` contains dot-separated `[A-Za-z0-9_]+`
+/// segments with at least one dot.
+#[must_use]
+pub fn parse_foreground_package(stdout: &str) -> Option<String> {
+    parse_foreground_component(stdout, false).map(ToString::to_string)
+}
+
+/// Parses the foreground Android `<package>/<activity>` component from `dumpsys activity activities` output.
+///
+/// Matches ` u<digits> <package>/<activity>` where `<package>` contains dot-separated
+/// `[A-Za-z0-9_]+` segments with at least one dot and `<activity>` matches `[A-Za-z0-9_.$]+`.
+#[must_use]
+pub fn parse_foreground_activity(stdout: &str) -> Option<String> {
+    parse_foreground_component(stdout, true).map(ToString::to_string)
+}
+
+/// Returns `true` when the foreground Android `package` or `activity` indicates an active
+/// runtime permission prompt.
+#[must_use]
+pub fn is_android_permission_prompt(package: &str, activity: Option<&str>) -> bool {
+    let pkg = package.trim();
+    if ANDROID_PERMISSION_PROMPT_PACKAGES
+        .iter()
+        .any(|candidate| pkg.eq_ignore_ascii_case(candidate))
+    {
+        return true;
+    }
+    activity.is_some_and(|act| act.to_ascii_lowercase().contains("grantpermissions"))
+}
+
+/// Formats the refusal message returned when bare untargeted typing hits an Android permission prompt.
+#[must_use]
+pub fn android_permission_prompt_type_error(package: &str) -> String {
+    format!(
+        "type refused: an Android permission prompt ({package}) is in front; run state/snapshot and tap a choice explicitly, or use targeted fill"
+    )
+}
+
 /// Parses stdout from `adb shell wm size`, preferring `Override size` over `Physical size`.
 #[must_use]
 pub fn parse_wm_size(stdout: &str) -> Option<ScreenSize> {
@@ -1176,19 +1317,32 @@ pub fn parse_resolved_launcher_activity(stdout: &str, expected_pkg: &str) -> Opt
     Some(resolved_activity.to_string())
 }
 
+/// The first line, plus the next one when the first is only the header Android prints above an exception.
 fn first_diagnostic_line(stdout: &str, stderr: &str, code: Option<i32>) -> String {
-    stdout
+    let mut lines = stdout
         .lines()
         .chain(stderr.lines())
         .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map_or_else(
-            || match code {
-                Some(c) => format!("exit {c}"),
-                None => "terminated by signal".to_string(),
-            },
-            ToString::to_string,
-        )
+        .filter(|line| !line.is_empty());
+    let Some(first) = lines.next() else {
+        return match code {
+            Some(c) => format!("exit {c}"),
+            None => "terminated by signal".to_string(),
+        };
+    };
+    let is_header =
+        first.starts_with("Exception occurred while executing '") && first.ends_with("':");
+    match lines.next() {
+        Some(reason) if is_header => {
+            let hint = if reason.contains("INJECT_EVENTS") {
+                " The phone is blocking simulated input from adb. On Xiaomi phones, check that \"USB debugging (Security settings)\" is on in Developer options."
+            } else {
+                ""
+            };
+            format!("{first} {reason}{hint}")
+        }
+        _ => first.to_string(),
+    }
 }
 
 fn has_android_shell_error(output: &str) -> bool {
@@ -1196,6 +1350,26 @@ fn has_android_shell_error(output: &str) -> bool {
         || output
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|word| word == "Exception" || word == "Error")
+}
+
+/// The message of a fatal line in the adb server log, such as `... F adb     : main.cpp:172 could not ...`.
+fn fatal_adb_log_message(line: &str) -> Option<&str> {
+    let (_, rest) = line.split_once(" F adb")?;
+    let (location, message) = rest.trim_start().strip_prefix(": ")?.split_once(' ')?;
+    let (_, line_number) = location.rsplit_once(':')?;
+    line_number.parse::<u32>().ok().map(|_| message.trim())
+}
+
+/// The fatal line of the server log adb prints when its server cannot start, else the first line that is not adb's `* ...` progress.
+fn adb_failure_reason(stdout: &str, stderr: &str, code: Option<i32>) -> String {
+    let lines = || stdout.lines().chain(stderr.lines()).map(str::trim);
+    lines()
+        .find_map(fatal_adb_log_message)
+        .or_else(|| lines().find(|line| !line.is_empty() && !line.starts_with("* ")))
+        .map_or_else(
+            || first_diagnostic_line(stdout, stderr, code),
+            ToString::to_string,
+        )
 }
 
 fn read_bounded_pipe<R: Read>(mut reader: R) -> Vec<u8> {
@@ -1282,6 +1456,30 @@ pub struct AdbClient {
     serial: Option<String>,
     timeout: Duration,
     sdk_level: OnceLock<Option<u32>>,
+}
+
+fn strip_xml_prolog(raw: &str) -> &str {
+    let trimmed = raw.trim_start();
+    if let Some(rest) = trimmed.strip_prefix("<?xml") {
+        if let Some(end) = rest.find("?>") {
+            return rest[end + 2..].trim_start();
+        }
+    }
+    trimmed
+}
+
+fn extract_direct_ui_xml(raw: &str) -> Option<&str> {
+    let body = strip_xml_prolog(raw);
+    if body.starts_with("<displays") {
+        let end = body.rfind("</displays>")?;
+        let xml = &body[..end + "</displays>".len()];
+        return has_active_window(xml).then_some(xml);
+    }
+    if body.starts_with("<hierarchy") {
+        let end = body.rfind("</hierarchy>")?;
+        return Some(&body[..end + "</hierarchy>".len()]);
+    }
+    None
 }
 
 impl AdbClient {
@@ -1388,7 +1586,7 @@ impl AdbClient {
             return Err(AdbError::CommandFailed {
                 command: "devices -l".to_string(),
                 code: output.status.code(),
-                detail: first_diagnostic_line(&stdout, &stderr, output.status.code()),
+                detail: adb_failure_reason(&stdout, &stderr, output.status.code()),
             });
         }
         Ok(parse_adb_devices(&stdout))
@@ -1437,6 +1635,72 @@ impl AdbClient {
         Ok(devices)
     }
 
+    /// Reads the current foreground Android package and activity via a bounded `adb shell` query.
+    ///
+    /// Runs [`ANDROID_FOREGROUND_COMMAND`] with a timeout capped at 3 seconds. Treats empty
+    /// stdout or `grep` exit code `1` with no diagnostic stderr output as `Ok(None)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AdbError::NotFound`], [`AdbError::Io`], [`AdbError::TimedOut`], or
+    /// [`AdbError::CommandFailed`] if `adb` fails to execute the foreground query.
+    pub fn foreground_app(&self) -> Result<Option<(String, Option<String>)>, AdbError> {
+        let fg_timeout = self.timeout.min(FOREGROUND_APP_TIMEOUT);
+        let output = self.run_raw_with_timeout(
+            &["shell", ANDROID_FOREGROUND_COMMAND],
+            "shell foreground app",
+            fg_timeout,
+        )?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() {
+            if output.status.code() == Some(1)
+                && stdout.trim().is_empty()
+                && stderr.trim().is_empty()
+            {
+                return Ok(None);
+            }
+            return Err(AdbError::CommandFailed {
+                command: "shell foreground app".to_string(),
+                code: output.status.code(),
+                detail: first_diagnostic_line(&stdout, &stderr, output.status.code()),
+            });
+        }
+        let Some(package) = parse_foreground_package(&stdout) else {
+            return Ok(None);
+        };
+        let activity = parse_foreground_activity(&stdout);
+        Ok(Some((package, activity)))
+    }
+
+    /// Reads the current foreground Android package name via [`Self::foreground_app`].
+    ///
+    /// # Errors
+    ///
+    /// Returns any [`AdbError`] reported by [`Self::foreground_app`].
+    pub fn foreground_package(&self) -> Result<Option<String>, AdbError> {
+        Ok(self.foreground_app()?.map(|(pkg, _)| pkg))
+    }
+
+    /// Refuses bare untargeted typing when an Android permission prompt is in the foreground.
+    ///
+    /// Fails open (`Ok(())`) when the foreground app cannot be read or is not a permission prompt.
+    /// Call only from bare untargeted `type` paths, never from [`Self::text`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AdbError::PermissionPrompt`] if [`Self::foreground_app`] reports an active
+    /// Android permission prompt.
+    pub fn guard_untargeted_type(&self) -> Result<(), AdbError> {
+        let Ok(Some((package, activity))) = self.foreground_app() else {
+            return Ok(());
+        };
+        if is_android_permission_prompt(&package, activity.as_deref()) {
+            return Err(AdbError::PermissionPrompt { package });
+        }
+        Ok(())
+    }
+
     /// Reads the active display size via `adb shell wm size`.
     ///
     /// # Errors
@@ -1473,14 +1737,8 @@ impl AdbClient {
             "exec-out uiautomator dump --windows",
         )?;
         let direct_text = String::from_utf8_lossy(&direct.stdout);
-        if let (Some(start), Some(end)) = (direct_text.find('<'), direct_text.rfind("</hierarchy>"))
-        {
-            if start < end {
-                let xml = &direct_text[start..end + "</hierarchy>".len()];
-                if !xml.contains("<window ") || has_active_window(xml) {
-                    return Ok(xml.to_string());
-                }
-            }
+        if let Some(xml) = extract_direct_ui_xml(&direct_text) {
+            return Ok(xml.to_string());
         }
 
         let dump_path = format!("/data/local/tmp/lusor-ui-{}.xml", std::process::id());
@@ -2191,11 +2449,8 @@ impl AdbClient {
                     devices: Vec::new(),
                     recovery_steps: Vec::new(),
                     device_probe: None,
-                    summary: format!("adb devices -l failed: {err}"),
-                    fix: Some(
-                        "Start the adb server (adb start-server) and reconnect your Android phone over Wi-Fi (adb connect or Wireless Debugging), USB, or an Android Emulator."
-                            .to_string(),
-                    ),
+                    summary: err.to_string(),
+                    fix: Some(err.recovery_hint().unwrap_or(START_ADB_HINT).to_string()),
                 };
             }
         };
@@ -2451,6 +2706,40 @@ adb-R5CX123._adb-tls-connect._tcp device product:b0q model:Pixel_9 transport_id:
 
         let steps = adb_recovery_steps(&devices);
         assert_eq!(steps.len(), 3);
+    }
+
+    #[test]
+    fn diagnostic_keeps_the_reason_below_an_android_exception_header() {
+        let security = "java.lang.SecurityException: Injecting input events requires the caller (or the source of the instrumentation, if any) to have the INJECT_EVENTS permission.";
+        let stderr = format!(
+            "\nException occurred while executing 'text':\n{security}\n\tat com.android.server.input.InputManagerService.injectInputEventToTarget(InputManagerService.java:922)\n"
+        );
+        assert_eq!(
+            first_diagnostic_line("", &stderr, Some(255)),
+            format!("Exception occurred while executing 'text': {security} The phone is blocking simulated input from adb. On Xiaomi phones, check that \"USB debugging (Security settings)\" is on in Developer options.")
+        );
+
+        let null_array = "java.lang.NullPointerException: Attempt to get length of null array";
+        assert_eq!(
+            first_diagnostic_line(
+                "",
+                &format!("Exception occurred while executing 'text':\n{null_array}\n\tat x\n"),
+                Some(255)
+            ),
+            format!("Exception occurred while executing 'text': {null_array}")
+        );
+    }
+
+    #[test]
+    fn diagnostic_keeps_one_line_for_other_failures() {
+        let header = "Exception occurred while executing 'text':";
+        assert_eq!(first_diagnostic_line("", header, Some(255)), header);
+        assert_eq!(
+            first_diagnostic_line("", "adb: device offline\nsecond line\n", Some(1)),
+            "adb: device offline"
+        );
+        assert_eq!(first_diagnostic_line("\n", "", Some(1)), "exit 1");
+        assert_eq!(first_diagnostic_line("", "", None), "terminated by signal");
     }
 
     #[test]
@@ -3316,6 +3605,48 @@ exit 0"#
 
     #[cfg(unix)]
     #[test]
+    fn dump_ui_xml_slices_through_closing_displays_tag() {
+        let _guard = STUB_ADB_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let stub = write_stub_adb(
+            tmp.path(),
+            r#"case "$*" in
+*"--windows"*) printf '%s' '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><displays><display id="0"><window active="true" layer="0" type="TYPE_APPLICATION"><hierarchy rotation="0"><node package="com.example" text="Hours" clickable="true" enabled="true" bounds="[48,900][528,1000]" /></hierarchy></window></display></displays>UI hierchary dumped to: /dev/tty' ;;
+esac
+exit 0"#,
+        );
+        let client = AdbClient::new("emulator-5554").with_adb_path(stub.display().to_string());
+        let xml = client.dump_ui_xml().expect("dump_ui_xml");
+        assert!(xml.starts_with("<displays>"));
+        assert!(xml.ends_with("</displays>"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dump_ui_xml_accepts_plain_hierarchy_with_window_tag_in_node_text() {
+        let _guard = STUB_ADB_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let stub = write_stub_adb(
+            tmp.path(),
+            r#"case "$*" in
+*"--windows"*) printf '%s' '<?xml version="1.0" encoding="UTF-8" ?><hierarchy rotation="0"><node package="com.example" text="literal <window foo> text" clickable="true" enabled="true" bounds="[48,900][528,1000]" /></hierarchy>UI hierchary dumped to: /dev/tty' ;;
+*"exec-out cat"*) exit 1 ;;
+esac
+exit 0"#,
+        );
+        let client = AdbClient::new("emulator-5554").with_adb_path(stub.display().to_string());
+        let xml = client.dump_ui_xml().expect("dump_ui_xml");
+        assert!(xml.starts_with("<hierarchy "));
+        assert!(xml.ends_with("</hierarchy>"));
+        assert!(xml.contains("literal <window foo> text"));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn times_out_and_reaps_hanging_adb_child() {
         let _guard = STUB_ADB_TEST_LOCK
             .lock()
@@ -3603,6 +3934,64 @@ exit 0"#,
     }
 
     #[cfg(unix)]
+    fn doctor_when_devices_fails(stderr: &str) -> AndroidDoctorReport {
+        let _guard = STUB_ADB_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let stub = write_stub_adb(
+            tmp.path(),
+            &format!("[ \"$1\" = devices ] || exit 0\ncat >&2 <<'EOF'\n{stderr}\nEOF\nexit 1"),
+        );
+        AdbClient::global()
+            .with_adb_path(stub.display().to_string())
+            .doctor_android(None)
+    }
+
+    #[cfg(unix)]
+    fn adb_start_failure(log_line: &str) -> String {
+        format!(
+            "* daemon not running; starting now at tcp:5037\nADB server didn't ACK\nFull server startup log: /tmp/adb.1000.log\nServer had pid: 4242\n--- adb starting (pid 4242) ---\n12-28 12:21:18.563  4242  4242 I adb     : main.cpp:65 Android Debug Bridge version 1.0.41\n{log_line}\n\n* failed to start daemon\nadb: failed to check server version: cannot connect to daemon"
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_names_the_taken_port_when_the_adb_server_cannot_start() {
+        let report = doctor_when_devices_fails(&adb_start_failure(
+            "12-28 12:21:19.064  4242  4242 F adb     : main.cpp:172 could not install *smartsocket* listener: Address already in use",
+        ));
+        assert_eq!(
+            report.summary,
+            "adb devices -l failed: could not install *smartsocket* listener: Address already in use"
+        );
+        assert_eq!(
+            report.fix.as_deref(),
+            Some("Another program is using the adb server's port (5037 by default). Stop that program, then re-run lusor doctor.")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_skips_adb_progress_lines_and_keeps_other_failures() {
+        for (stderr, summary) in [
+            (
+                adb_start_failure("--- end of log ---"),
+                "adb devices -l failed: ADB server didn't ACK",
+            ),
+            (
+                "adb: some other failure\nsecond line".to_string(),
+                "adb devices -l failed: adb: some other failure",
+            ),
+            (String::new(), "adb devices -l failed: exit 1"),
+        ] {
+            let report = doctor_when_devices_fails(&stderr);
+            assert_eq!(report.summary, summary);
+            assert!(report.fix.unwrap_or_default().contains("adb start-server"));
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn list_devices_detailed_probes_authorized_devices_once_and_list_devices_does_not() {
         let _guard = STUB_ADB_TEST_LOCK
@@ -3667,5 +4056,202 @@ exit 0"#,
             "expected 1 devices -l + 3 probes: {lines:?}"
         );
         assert!(!lines.iter().any(|l| l.contains("unauth-01")));
+    }
+
+    #[test]
+    fn parses_foreground_package_and_activity_from_dumpsys_output() {
+        let perm = "  topResumedActivity=ActivityRecord{1234abcd u0 com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity t42}\n";
+        assert_eq!(
+            parse_foreground_package(perm).as_deref(),
+            Some("com.google.android.permissioncontroller")
+        );
+        assert_eq!(
+            parse_foreground_activity(perm).as_deref(),
+            Some("com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity")
+        );
+
+        let termux =
+            "  mResumedActivity: ActivityRecord{5678ef01 u10 com.termux/.app.TermuxActivity t12}\n";
+        assert_eq!(
+            parse_foreground_package(termux).as_deref(),
+            Some("com.termux")
+        );
+        assert_eq!(
+            parse_foreground_activity(termux).as_deref(),
+            Some("com.termux/.app.TermuxActivity")
+        );
+
+        let inner = "  mResumedActivity: ActivityRecord{abcd u0 com.vendor.security/com.vendor.security.GrantPermissionsActivity$Dialog t9}";
+        assert_eq!(
+            parse_foreground_package(inner).as_deref(),
+            Some("com.vendor.security")
+        );
+        assert_eq!(
+            parse_foreground_activity(inner).as_deref(),
+            Some("com.vendor.security/com.vendor.security.GrantPermissionsActivity$Dialog")
+        );
+
+        assert_eq!(parse_foreground_package(" u0 settings/.Main t1"), None);
+        assert_eq!(parse_foreground_package(" u0 com..bad/.Main t1"), None);
+        assert_eq!(parse_foreground_package(" u0 .leading.pkg/.Main t1"), None);
+        assert_eq!(parse_foreground_package(" u0 com.trailing./.Main t1"), None);
+        assert_eq!(parse_foreground_package(""), None);
+
+        let missing_activity = " u0 com.example.app/ t1";
+        assert_eq!(
+            parse_foreground_package(missing_activity).as_deref(),
+            Some("com.example.app")
+        );
+        assert_eq!(parse_foreground_activity(missing_activity), None);
+
+        let after_invalid = "✓ u0 nodot/Act u0 com.real.app/.Main t3";
+        assert_eq!(
+            parse_foreground_package(after_invalid).as_deref(),
+            Some("com.real.app")
+        );
+        assert_eq!(
+            parse_foreground_activity(after_invalid).as_deref(),
+            Some("com.real.app/.Main")
+        );
+    }
+
+    #[test]
+    fn classifies_android_permission_prompt_packages_and_grant_permissions_activities() {
+        for pkg in ANDROID_PERMISSION_PROMPT_PACKAGES {
+            assert!(is_android_permission_prompt(pkg, None));
+            assert!(is_android_permission_prompt(
+                &pkg.to_ascii_uppercase(),
+                None
+            ));
+        }
+
+        assert!(is_android_permission_prompt(
+            "com.vendor.security",
+            Some("com.vendor.security/com.vendor.security.perm.GrantPermissionsActivity")
+        ));
+        assert!(is_android_permission_prompt(
+            "com.vendor.security",
+            Some(".grantpermissionsdialog")
+        ));
+        assert!(!is_android_permission_prompt(
+            "com.termux",
+            Some("com.termux/.app.TermuxActivity")
+        ));
+        assert!(!is_android_permission_prompt(
+            "com.google.android.permissioncontroller.extra",
+            None
+        ));
+        assert!(!is_android_permission_prompt("", None));
+
+        assert_eq!(
+            android_permission_prompt_type_error("com.google.android.permissioncontroller"),
+            "type refused: an Android permission prompt (com.google.android.permissioncontroller) is in front; run state/snapshot and tap a choice explicitly, or use targeted fill"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn guard_untargeted_type_refuses_permission_prompts_and_fails_open_otherwise() {
+        let _guard = STUB_ADB_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        let blocked_cases = [
+            (
+                "com.google.android.permissioncontroller",
+                "com.android.permissioncontroller.permission.ui.GrantPermissionsActivity",
+            ),
+            (
+                "com.android.permissioncontroller",
+                ".permission.ui.GrantPermissionsActivity",
+            ),
+            (
+                "com.google.android.packageinstaller",
+                ".permission.ui.GrantPermissionsActivity",
+            ),
+            (
+                "com.android.packageinstaller",
+                ".permission.ui.ManagePermissionsActivity",
+            ),
+            (
+                "com.vendor.security",
+                "com.vendor.security.GrantPermissionsActivity",
+            ),
+        ];
+
+        for (pkg, act) in blocked_cases {
+            let line = format!("  topResumedActivity=ActivityRecord{{abc u0 {pkg}/{act} t42}}");
+            let stub = write_stub_adb(tmp.path(), &format!("printf '%s\\n' '{line}'\nexit 0"));
+            let client = AdbClient::new("emu-1").with_adb_path(stub.display().to_string());
+
+            assert_eq!(
+                client.foreground_package().expect("foreground package"),
+                Some(pkg.to_string())
+            );
+            assert_eq!(
+                client.foreground_app().expect("foreground app"),
+                Some((pkg.to_string(), Some(format!("{pkg}/{act}"))))
+            );
+
+            let err = client
+                .guard_untargeted_type()
+                .expect_err("permission prompt must be refused");
+            match &err {
+                AdbError::PermissionPrompt { package } => assert_eq!(package, pkg),
+                other => panic!("expected PermissionPrompt for {pkg}, got {other:?}"),
+            }
+            assert_eq!(err.to_string(), android_permission_prompt_type_error(pkg));
+        }
+
+        let termux_stub = write_stub_adb(
+            tmp.path(),
+            "printf '  mResumedActivity: ActivityRecord{def u0 com.termux/.app.TermuxActivity t12}\\n'\nexit 0",
+        );
+        let termux_client =
+            AdbClient::new("emu-1").with_adb_path(termux_stub.display().to_string());
+        assert!(termux_client.guard_untargeted_type().is_ok());
+
+        let empty_ok_stub = write_stub_adb(tmp.path(), "exit 0");
+        let empty_ok_client =
+            AdbClient::new("emu-1").with_adb_path(empty_ok_stub.display().to_string());
+        assert_eq!(empty_ok_client.foreground_app().expect("empty ok"), None);
+        assert!(empty_ok_client.guard_untargeted_type().is_ok());
+
+        let grep_nomatch_stub = write_stub_adb(tmp.path(), "exit 1");
+        let grep_nomatch_client =
+            AdbClient::new("emu-1").with_adb_path(grep_nomatch_stub.display().to_string());
+        assert_eq!(
+            grep_nomatch_client.foreground_app().expect("grep exit 1"),
+            None
+        );
+        assert!(grep_nomatch_client.guard_untargeted_type().is_ok());
+
+        let adb_err_stub =
+            write_stub_adb(tmp.path(), "printf 'adb: device offline\\n' >&2\nexit 1");
+        let adb_err_client =
+            AdbClient::new("emu-1").with_adb_path(adb_err_stub.display().to_string());
+        assert!(matches!(
+            adb_err_client.foreground_app(),
+            Err(AdbError::CommandFailed { .. })
+        ));
+        assert!(adb_err_client.guard_untargeted_type().is_ok());
+
+        let text_log = tmp.path().join("text-calls.log");
+        let text_stub = write_stub_adb(
+            tmp.path(),
+            &format!(
+                "printf '%s\\n' \"$*\" >> \"{}\"\nexit 0",
+                text_log.display()
+            ),
+        );
+        let text_client = AdbClient::new("emu-1").with_adb_path(text_stub.display().to_string());
+        text_client.text("hello world").expect("text succeeds");
+        let logged = std::fs::read_to_string(&text_log).expect("read text log");
+        assert!(
+            !logged.contains("dumpsys"),
+            "text must not run dumpsys: {logged}"
+        );
+        assert!(logged.contains("input text hello%sworld"));
     }
 }

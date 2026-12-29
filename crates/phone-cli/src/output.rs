@@ -246,6 +246,8 @@ pub fn is_element_interactive(el: &InteractElement) -> bool {
     if lower.contains("button")
         || lower.contains("edittext")
         || lower.contains("textfield")
+        || lower.contains("textarea")
+        || lower.contains("combobox")
         || lower.contains("securetextfield")
         || lower.contains("searchfield")
         || lower.contains("textinput")
@@ -263,6 +265,11 @@ pub fn is_element_interactive(el: &InteractElement) -> bool {
         || lower.contains("link")
         || lower.contains("tab")
         || lower.contains("menuitem")
+        || lower.contains("menubaritem")
+        || lower.contains("disclosuretriangle")
+        || lower.contains("incrementor")
+        || lower.contains("segmentedcontrol")
+        || lower.contains("colorwell")
         || lower.contains("cell")
     {
         return true;
@@ -328,6 +335,8 @@ pub fn short_role(class: &str) -> &'static str {
         "search"
     } else if lower.contains("edittext")
         || lower.contains("textfield")
+        || lower.contains("textarea")
+        || lower.contains("combobox")
         || lower.contains("textinput")
         || lower.contains("autocompletetextview")
         || lower.contains("xcuielementtypetextview")
@@ -344,8 +353,10 @@ pub fn short_role(class: &str) -> &'static str {
         "slider"
     } else if lower.contains("picker") {
         "picker"
-    } else if lower.contains("button") {
+    } else if lower.contains("button") || lower.contains("disclosuretriangle") {
         "button"
+    } else if lower.contains("menuitem") || lower.contains("menubaritem") {
+        "menu"
     } else if lower.contains("link") {
         "link"
     } else if lower.contains("tab") {
