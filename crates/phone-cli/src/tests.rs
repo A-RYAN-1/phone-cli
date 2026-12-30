@@ -24219,3 +24219,334 @@ fn endpoint_identity_key_and_env_resolution_handle_ios_host() {
         .expect("cloud ignores env")
         .is_none());
 }
+
+#[test]
+fn parses_claim_and_release_cli_arguments_and_help() {
+    let claim = parse_args(&s(&[
+        "claim",
+        "emulator-5554",
+        "--ttl",
+        "60",
+        "--holder",
+        "agent-a",
+        "--pid",
+        "4242",
+        "--wait-secs",
+        "5",
+        "--force",
+    ]))
+    .expect("phone claim");
+    assert_eq!(claim.global.wait_secs, Some(5));
+    assert_eq!(
+        claim.command,
+        Command::Lease(LeaseAction::Claim {
+            device: Some("emulator-5554".to_string()),
+            ttl_secs: 60,
+            holder: Some("agent-a".to_string()),
+            pid: Some(4242),
+            force: true,
+        })
+    );
+
+    let claim_default = parse_args(&s(&["claim", "-d", "emulator-5554", "--ttl-secs=90"]))
+        .expect("phone claim with -d and --ttl-secs");
+    assert_eq!(
+        claim_default.global.device.as_deref(),
+        Some("emulator-5554")
+    );
+    assert_eq!(
+        claim_default.command,
+        Command::Lease(LeaseAction::Claim {
+            device: None,
+            ttl_secs: 90,
+            holder: None,
+            pid: None,
+            force: false,
+        })
+    );
+
+    let rel_tok = parse_args(&s(&["release", "emulator-5554", "--token", "lease_abc"]))
+        .expect("phone release --token");
+    assert_eq!(
+        rel_tok.command,
+        Command::Lease(LeaseAction::Release {
+            device: Some("emulator-5554".to_string()),
+            token: Some("lease_abc".to_string()),
+            force: false,
+        })
+    );
+
+    let rel_global = parse_args(&s(&["--lease", "lease_xyz", "release", "emulator-5554"]))
+        .expect("phone release --lease fallback");
+    assert_eq!(rel_global.global.lease.as_deref(), Some("lease_xyz"));
+    assert_eq!(
+        rel_global.command,
+        Command::Lease(LeaseAction::Release {
+            device: Some("emulator-5554".to_string()),
+            token: None,
+            force: false,
+        })
+    );
+
+    let rel_force =
+        parse_args(&s(&["release", "emulator-5554", "--force"])).expect("phone release --force");
+    assert_eq!(
+        rel_force.command,
+        Command::Lease(LeaseAction::Release {
+            device: Some("emulator-5554".to_string()),
+            token: None,
+            force: true,
+        })
+    );
+
+    assert!(usage_for(None).contains("claim [device]"));
+    assert!(usage_for(None).contains("release [device]"));
+    assert!(usage_for(Some("claim")).contains("--force"));
+    assert!(usage_for(Some("claim")).contains("--ttl"));
+    assert!(usage_for(Some("release")).contains("--token"));
+    assert!(usage_for(Some("release")).contains("--lease"));
+
+    let setup_prompt = BUILTIN_SIBLING_DOCS
+        .iter()
+        .find(|(name, _)| *name == "setup-prompt.md")
+        .expect("setup-prompt.md embedded")
+        .1;
+    assert!(setup_prompt.contains("Copy setup prompt"));
+    assert!(setup_prompt.contains("AGENTS.md"));
+    assert!(setup_prompt.contains("phone claim"));
+    assert!(setup_prompt.contains("phone release"));
+    assert!(!setup_prompt.contains('—'));
+    assert!(!setup_prompt.contains('–'));
+    assert!(!setup_prompt.to_ascii_lowercase().contains("usb only"));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn claim_wait_timeout_force_and_shared_lease_store_behavior() {
+    use crate::lease::{
+        claim_lease_at, lease_status_at, release_lease_at, run_lease, LeaseAcquireRequest,
+        LeaseReleaseRequest, LEASES_FILE_ENV,
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let store_path = tmp.path().join("leases.json");
+
+    let rec1 = claim_lease_at(
+        &store_path,
+        &LeaseAcquireRequest {
+            device: "dev-claim".to_string(),
+            ttl_secs: 60,
+            holder: Some("agent-a".to_string()),
+            owner_pid: None,
+            wait_secs: 0,
+        },
+        false,
+    )
+    .expect("initial claim");
+    assert_eq!(rec1.fencing_token, 1);
+
+    let conflict = claim_lease_at(
+        &store_path,
+        &LeaseAcquireRequest {
+            device: "dev-claim".to_string(),
+            ttl_secs: 60,
+            holder: Some("agent-b".to_string()),
+            owner_pid: None,
+            wait_secs: 0,
+        },
+        false,
+    )
+    .expect_err("second claim without force conflicts");
+    assert_eq!(conflict.code, "device_leased");
+    assert!(conflict.message.contains("agent-a"));
+    assert!(conflict.message.contains("pid "));
+    assert!(conflict.message.contains("remaining"));
+
+    let waited_conflict = claim_lease_at(
+        &store_path,
+        &LeaseAcquireRequest {
+            device: "dev-claim".to_string(),
+            ttl_secs: 60,
+            holder: Some("agent-b".to_string()),
+            owner_pid: None,
+            wait_secs: 1,
+        },
+        false,
+    )
+    .expect_err("wait timeout returns device_leased");
+    assert_eq!(waited_conflict.code, "device_leased");
+    assert!(waited_conflict.message.contains("agent-a"));
+    assert!(waited_conflict.message.contains("pid "));
+    assert!(waited_conflict.message.contains("remaining"));
+
+    let status = lease_status_at(&store_path, Some("dev-claim")).expect("shared store status");
+    assert_eq!(status.leases.len(), 1);
+    assert_eq!(status.leases[0].fencing_token, 1);
+
+    let forced = claim_lease_at(
+        &store_path,
+        &LeaseAcquireRequest {
+            device: "dev-claim".to_string(),
+            ttl_secs: 90,
+            holder: Some("agent-force".to_string()),
+            owner_pid: Some(std::process::id()),
+            wait_secs: 0,
+        },
+        true,
+    )
+    .expect("force claim replaces existing lease");
+    assert_eq!(forced.fencing_token, 2);
+    assert_ne!(forced.token, rec1.token);
+
+    let released = release_lease_at(
+        &store_path,
+        &LeaseReleaseRequest {
+            device: Some("dev-claim".to_string()),
+            token: Some(forced.token),
+            force: false,
+        },
+    )
+    .expect("release forced claim");
+    assert_eq!(released.fencing_token, 2);
+
+    let _guard = ScopedEnvVar::set(LEASES_FILE_ENV, store_path.to_str().expect("utf8 path"));
+    let md_global = GlobalOptions {
+        format: OutputFormat::Markdown,
+        format_explicit: true,
+        ..GlobalOptions::default()
+    };
+    let md_claim = run_lease(
+        &md_global,
+        &LeaseAction::Claim {
+            device: Some("dev-md".to_string()),
+            ttl_secs: 30,
+            holder: Some("agent-md".to_string()),
+            pid: None,
+            force: false,
+        },
+    )
+    .expect("markdown claim");
+    assert!(md_claim.text.contains("### Lease claimed"));
+    let tok = md_claim.json["token"].as_str().expect("token").to_string();
+
+    let conflict_tokens = run_lease(
+        &GlobalOptions {
+            lease: Some("lease_other".to_string()),
+            ..GlobalOptions::default()
+        },
+        &LeaseAction::Release {
+            device: Some("dev-md".to_string()),
+            token: Some(tok.clone()),
+            force: false,
+        },
+    )
+    .expect_err("conflicting --token and --lease rejected");
+    assert_eq!(conflict_tokens.code, "bad_request");
+
+    let force_missing_device = run_lease(
+        &GlobalOptions::default(),
+        &LeaseAction::Release {
+            device: None,
+            token: None,
+            force: true,
+        },
+    )
+    .expect_err("--force release without explicit device must fail");
+    assert_eq!(force_missing_device.code, "bad_request");
+    assert!(force_missing_device.message.contains("--device"));
+
+    let md_release = run_lease(
+        &GlobalOptions {
+            lease: Some(tok),
+            format: OutputFormat::Markdown,
+            format_explicit: true,
+            ..GlobalOptions::default()
+        },
+        &LeaseAction::Release {
+            device: Some("dev-md".to_string()),
+            token: None,
+            force: false,
+        },
+    )
+    .expect("markdown release via global --lease");
+    assert!(md_release.text.contains("### Lease released"));
+    assert_eq!(md_release.json["released"], json!(true));
+}
+
+#[test]
+fn interactive_notice_predicate_blocks_non_tty_ci_json_mcp_and_env_overrides() {
+    use crate::output::{
+        args_request_json, args_request_mcp, should_emit_interactive_notice_with,
+        InteractiveNoticeContext,
+    };
+
+    let tty = InteractiveNoticeContext {
+        stdout_is_terminal: true,
+        stderr_is_terminal: true,
+        json_mode: false,
+        mcp_mode: false,
+    };
+    assert!(should_emit_interactive_notice_with(tty, |_| None));
+
+    assert!(!should_emit_interactive_notice_with(
+        InteractiveNoticeContext {
+            stdout_is_terminal: false,
+            ..tty
+        },
+        |_| None
+    ));
+    assert!(!should_emit_interactive_notice_with(
+        InteractiveNoticeContext {
+            stderr_is_terminal: false,
+            ..tty
+        },
+        |_| None
+    ));
+    assert!(!should_emit_interactive_notice_with(
+        InteractiveNoticeContext {
+            json_mode: true,
+            ..tty
+        },
+        |_| None
+    ));
+    assert!(!should_emit_interactive_notice_with(
+        InteractiveNoticeContext {
+            mcp_mode: true,
+            ..tty
+        },
+        |_| None
+    ));
+
+    for env_key in ["CI", "NO_UPDATE_NOTIFIER", "PHONE_CLI_NO_UPDATE_NOTIFIER"] {
+        assert!(
+            !should_emit_interactive_notice_with(tty, |k| (k == env_key).then(|| "1".to_string())),
+            "{env_key}=1 must silence notices"
+        );
+        assert!(
+            !should_emit_interactive_notice_with(tty, |k| {
+                (k == env_key).then(|| "true".to_string())
+            }),
+            "{env_key}=true must silence notices"
+        );
+        assert!(
+            should_emit_interactive_notice_with(tty, |k| (k == env_key).then(|| "0".to_string())),
+            "{env_key}=0 should not silence notices"
+        );
+        assert!(
+            should_emit_interactive_notice_with(tty, |k| {
+                (k == env_key).then(|| "false".to_string())
+            }),
+            "{env_key}=false should not silence notices"
+        );
+    }
+
+    assert!(args_request_json(&s(&["devices", "--json"])));
+    assert!(args_request_json(&s(&["devices", "--format", "json"])));
+    assert!(args_request_json(&s(&["devices", "--format=JSON"])));
+    assert!(!args_request_json(&s(&["type", "--", "--json"])));
+
+    assert!(args_request_mcp(&s(&["mcp"])));
+    assert!(args_request_mcp(&s(&["-d", "dev1", "mcp", "--http"])));
+    assert!(!args_request_mcp(&s(&["tap", "--text", "mcp"])));
+    assert!(!args_request_mcp(&s(&["type", "--", "mcp"])));
+}

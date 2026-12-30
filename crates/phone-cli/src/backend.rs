@@ -3044,6 +3044,11 @@ pub(crate) fn resolve_local_target_for_no_thanks(
     resolve_local_target(global)
 }
 
+pub(crate) fn resolve_auto_local_device_id(global: &GlobalOptions) -> Result<String, CliError> {
+    let target = resolve_local_target(global)?;
+    Ok(target.device_id().to_string())
+}
+
 #[allow(clippy::too_many_lines)]
 fn resolve_local_target(global: &GlobalOptions) -> Result<ResolvedLocalTarget, CliError> {
     validate_effective_macos_target_conflicts(global)?;

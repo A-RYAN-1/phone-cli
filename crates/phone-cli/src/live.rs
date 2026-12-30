@@ -45,8 +45,8 @@ use crate::browser_bridge::is_valid_loopback_host;
 use crate::cli::{normalize_press_key_name, Direction, GlobalOptions, LiveSpec, OutputFormat};
 use crate::device_aliases::{canonical_device_key, write_private_file_atomic};
 use crate::output::{
-    is_snapshot_element_interactive, parse_formatted_interactivity, short_role, write_stderr_line,
-    write_stdout_line, CliError, CommandOutput, EXIT_BAD_REQUEST,
+    emit_interactive_notice, is_snapshot_element_interactive, parse_formatted_interactivity,
+    short_role, write_stderr_line, write_stdout_line, CliError, CommandOutput, EXIT_BAD_REQUEST,
 };
 
 /// Environment variable overriding `~/.phone-cli/live-events` for per-device action events.
@@ -1476,10 +1476,14 @@ pub fn run_live(global: &GlobalOptions, spec: &LiveSpec) -> Result<CommandOutput
     } else {
         let _ = write_stdout_line(&info.url);
         let mode_note = if info.read_only { " (read-only)" } else { "" };
-        write_stderr_line(&format!(
-            "Live View{mode_note} for {} {} ({}) at {}. Press Ctrl-C to stop.",
-            info.platform, info.device, info.driver, info.url
-        ));
+        emit_interactive_notice(
+            &format!(
+                "Live View{mode_note} for {} {} ({}) at {}. Press Ctrl-C to stop.",
+                info.platform, info.device, info.driver, info.url
+            ),
+            false,
+            false,
+        );
     }
 
     if spec.open {
