@@ -35,9 +35,8 @@ use lusor_drivers::adb::{
     AdbDeviceState, DeviceOs, FormFactor, ANDROID_DISPLAY_SIZE_COMMAND, ANDROID_FOREGROUND_COMMAND,
     MAX_INPUT_TEXT_CHARS,
 };
-use lusor_drivers::interact::{InteractElement, RawScreen};
-use lusor_drivers::uiautomator::{parse_uiautomator_hierarchy, ScreenSize};
-use lusor_format::{format_elements, FormatOptions};
+use lusor_drivers::interact::RawScreen;
+use lusor_drivers::uiautomator::{parse_uiautomator_snapshot, ScreenSize};
 use nusb::descriptors::TransferType;
 use nusb::transfer::{Buffer, Bulk, Direction as UsbDirection, In, Out};
 use nusb::{Device as UsbDevice, Endpoint, Interface as UsbInterface, MaybeFuture};
@@ -3352,20 +3351,7 @@ impl DirectAdbSession {
                 "uiautomator dump did not emit XML hierarchy".to_string(),
             ));
         };
-        let hierarchy_xml = &xml[xml_start..];
-        let parsed = parse_uiautomator_hierarchy(hierarchy_xml, Some(size));
-        let formatted = format_elements(&parsed.nodes, &FormatOptions::default());
-        let elements = parsed
-            .nodes
-            .iter()
-            .map(InteractElement::from_structured_node)
-            .collect();
-        Ok(RawScreen {
-            size: parsed.screen,
-            app: parsed.package_name,
-            elements,
-            formatted: Some(formatted.elements),
-        })
+        Ok(parse_uiautomator_snapshot(&xml[xml_start..], Some(size)))
     }
 
     /// Taps screen pixel coordinates `(x, y)` via `input tap`.

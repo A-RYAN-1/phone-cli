@@ -1998,7 +1998,10 @@ pub fn live_snapshot_to_json(screen: &SnapshotScreen) -> Value {
     let mut elements = Vec::with_capacity(screen.elements.len());
     let mut interactive_count = 0usize;
 
-    for (idx, el) in screen.elements.iter().enumerate() {
+    for (idx, element) in
+        crate::output::display_elements(screen, native_flags.is_some()).enumerate()
+    {
+        let el = element.as_ref();
         let interactive = is_snapshot_element_interactive(el, idx, native_flags.as_deref());
         if interactive {
             interactive_count += 1;

@@ -424,6 +424,51 @@ pub fn is_element_interactive(el: &InteractElement) -> bool {
         || el.range.is_some()
 }
 
+/// The XML parser puts a verified wrapper name on the control's own
+/// formatted line. Use it for display only, never for selector matching.
+pub(crate) fn display_elements(
+    screen: &SnapshotScreen,
+    interactive: bool,
+) -> impl Iterator<Item = std::borrow::Cow<'_, InteractElement>> {
+    use std::borrow::Cow;
+    let mut lines = screen
+        .formatted
+        .as_deref()
+        .filter(|_| interactive)
+        .unwrap_or_default()
+        .lines()
+        .peekable();
+    if lines
+        .peek()
+        .is_some_and(|line| line.starts_with("Text escapes: "))
+    {
+        lines.next();
+    }
+    screen.elements.iter().map(move |element| {
+        let line = lines.next().unwrap_or_default().trim_start();
+        if element.text.is_some()
+            || element.desc.is_some()
+            || !line.starts_with('[')
+            || !element.class.starts_with("android.")
+        {
+            return Cow::Borrowed(element);
+        }
+        // Default format places a JSON string after the tag, before state and bounds.
+        let Some((_, quoted)) = line.split_once(" /> ").filter(|(_, s)| s.starts_with('"')) else {
+            return Cow::Borrowed(element);
+        };
+        let Some(Ok(name)) = serde_json::Deserializer::from_str(quoted)
+            .into_iter::<String>()
+            .next()
+        else {
+            return Cow::Borrowed(element);
+        };
+        let mut display = element.clone();
+        display.text = Some(name);
+        Cow::Owned(display)
+    })
+}
+
 /// Extracts per-element native interactivity flags when `screen.formatted` carries a 1-to-1
 /// `lusor-format` default tree (where interactive Android nodes carry a `[N]<Class ...` prefix).
 pub(crate) fn parse_formatted_interactivity(screen: &SnapshotScreen) -> Option<Vec<bool>> {
@@ -536,7 +581,10 @@ pub fn format_snapshot_compact(screen: &SnapshotScreen, interactive_only: bool) 
         .flatten();
 
     let mut shown = 0usize;
-    for (idx, el) in screen.elements.iter().enumerate() {
+    for (idx, element) in
+        display_elements(screen, interactive_only && native_flags.is_some()).enumerate()
+    {
+        let el = element.as_ref();
         if interactive_only && !is_snapshot_element_interactive(el, idx, native_flags.as_deref()) {
             continue;
         }
@@ -612,7 +660,10 @@ pub fn format_snapshot_markdown(screen: &SnapshotScreen, interactive_only: bool)
     let mut shown = 0usize;
     let mut last_static_key: Option<String> = None;
 
-    for (idx, el) in screen.elements.iter().enumerate() {
+    for (idx, element) in
+        display_elements(screen, interactive_only && native_flags.is_some()).enumerate()
+    {
+        let el = element.as_ref();
         let interactive = is_snapshot_element_interactive(el, idx, native_flags.as_deref());
         if interactive_only && !interactive {
             continue;
@@ -773,14 +824,12 @@ pub fn snapshot_to_json(screen: &SnapshotScreen, interactive_only: bool) -> Valu
     let native_flags = interactive_only
         .then(|| parse_formatted_interactivity(screen))
         .flatten();
-    let elements: Vec<Value> = screen
-        .elements
-        .iter()
+    let elements: Vec<Value> = display_elements(screen, interactive_only && native_flags.is_some())
         .enumerate()
         .filter(|(idx, el)| {
             !interactive_only || is_snapshot_element_interactive(el, *idx, native_flags.as_deref())
         })
-        .map(|(idx, el)| element_to_json(el, idx))
+        .map(|(idx, el)| element_to_json(&el, idx))
         .collect();
 
     let mut obj = serde_json::Map::new();

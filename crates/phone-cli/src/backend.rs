@@ -14,10 +14,10 @@ use lusor_drivers::adb::{
     AdbError, DeviceOs as DriverDeviceOs, FormFactor,
 };
 use lusor_drivers::interact::{
-    FillDispatch, Frame, InteractBackend, InteractElement, InteractEngine, InteractError, Point,
-    RawScreen, SnapshotScreen, Target,
+    FillDispatch, Frame, InteractBackend, InteractEngine, InteractError, Point, RawScreen,
+    SnapshotScreen, Target,
 };
-use lusor_drivers::uiautomator::ScreenSize;
+use lusor_drivers::uiautomator::{parse_uiautomator_snapshot, ScreenSize};
 use lusor_drivers::wda::{format_rect, WdaStatus};
 use lusor_format::{app_id_for, Platform, PressKey};
 use lusor_ios_native::{same_udid, RemoteIosHost, RemotePairingStore};
@@ -785,18 +785,8 @@ impl InteractBackend for LocalAdbBackend {
         let AdbTransportMode::System(client) = &self.transport else {
             return Err("missing Android client".to_string());
         };
-        let capture = client.capture_ui().map_err(|e| e.to_string())?;
-        let elements = capture
-            .nodes
-            .iter()
-            .map(InteractElement::from_structured_node)
-            .collect();
-        Ok(RawScreen {
-            size: capture.screen,
-            app: capture.package_name,
-            elements,
-            formatted: Some(capture.formatted.elements),
-        })
+        let xml = client.dump_ui_xml().map_err(|e| e.to_string())?;
+        Ok(parse_uiautomator_snapshot(&xml, client.wm_size().ok()))
     }
 
     fn current_screen_size(&mut self) -> Option<ScreenSize> {
