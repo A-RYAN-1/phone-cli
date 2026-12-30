@@ -3,6 +3,11 @@
 //! Global flags (`--device`/`-d`, `--platform`, `--wda-url`, `--cloud`, `--session`/`--id`,
 //! `--json`, `--version`/`-V`, `--help`/`-h`) may appear anywhere on the command line.
 
+use lusor_drivers::humanize::{
+    resolve_humanize_option, SwipeCatchOpts, HUMANIZE_ENV_VAR, SWIPE_CATCH_DEFAULT_AFTER_MS,
+    SWIPE_CATCH_DEFAULT_DURATION_MS, SWIPE_CATCH_DEFAULT_HOLD_MS, SWIPE_CATCH_MAX_AFTER_MS,
+    SWIPE_CATCH_MAX_DURATION_MS, SWIPE_CATCH_MAX_HOLD_MS, SWIPE_CATCH_MIN_HOLD_MS,
+};
 use lusor_drivers::interact::{parse_snapshot_ref, Point, Selector, Target};
 use lusor_format::Platform;
 use serde::{Deserialize, Serialize};
@@ -89,6 +94,7 @@ Commands:
   long-tap <ref|x y|--text|...>        Press and hold by snapshot ref, coordinates, or selector
   type <text> [options]                Type text into focused field or target element
   swipe <dir|x1 y1 x2 y2>              Swipe by direction or coordinates
+  swipe-catch <dir|x1 y1 x2 y2>        Guarded flick swipe followed by a momentum catch stop
   scroll <up|down|left|right>          Scroll the screen by direction and amount
   press <key>                          Press a hardware, keyboard, chord (cmd+c), TV remote, or watch key
   open <app-or-url>                    Open an app alias, bundle/package ID, or URL
@@ -125,6 +131,8 @@ Global Options (accepted anywhere):
   --cloud                              Run against Lusor Cloud Phones (requires LUSOR_API_KEY)
   --daemon                             Route local commands over the persistent warm daemon (env PHONE_CLI_DAEMON=1)
   --daemon-sock <path>                 Override daemon Unix socket path (env PHONE_CLI_DAEMON_SOCK)
+  --humanize                           Use natural touch motion (curved swipes, jittered tap holds, typing cadence; env PHONE_CLI_HUMANIZE=1)
+  --no-humanize                        Disable natural touch motion even when PHONE_CLI_HUMANIZE=1 is set
   --session, --id <name>               Session name (auto-defaults per device)
   --lease <token>                      Active device lease token returned by `phone claim` or `phone lease acquire`
   --wait-secs <0..3600>                Wait up to N seconds for a leased device to become free
@@ -249,6 +257,10 @@ pub struct GlobalOptions {
     pub direct_adb: bool,
     /// Force built-in embedded `usbmuxd` USB muxer (`--embedded-usbmuxd` / `PHONE_CLI_EMBEDDED_USBMUXD=1`).
     pub embedded_usbmuxd: bool,
+    /// Explicit natural touch motion override (`--humanize` -> `Some(true)`,
+    /// `--no-humanize` / MCP `humanize: false` -> `Some(false)`, omitted -> `None` so
+    /// `PHONE_CLI_HUMANIZE` applies).
+    pub humanize: Option<bool>,
     /// Disallow targeting or probing the local macOS desktop backend (set for unauthenticated HTTP MCP).
     pub disallow_macos_desktop: bool,
     /// Emit structured JSON output instead of text.
@@ -280,6 +292,20 @@ impl GlobalOptions {
         } else {
             OutputFormat::Markdown
         }
+    }
+
+    /// Returns `true` when natural touch motion is enabled via `--humanize` / `humanize: true`,
+    /// or via `PHONE_CLI_HUMANIZE=1` when not explicitly disabled by `--no-humanize` / `humanize: false`.
+    #[must_use]
+    pub fn effective_humanize(&self) -> bool {
+        let env_val = std::env::var(HUMANIZE_ENV_VAR).ok();
+        self.effective_humanize_with_env(env_val.as_deref())
+    }
+
+    /// Resolves effective natural touch motion against an explicit env var value.
+    #[must_use]
+    pub fn effective_humanize_with_env(&self, env_value: Option<&str>) -> bool {
+        resolve_humanize_option(self.humanize, env_value)
     }
 }
 
@@ -390,6 +416,32 @@ pub enum SwipeSpec {
         /// Swipe duration in milliseconds.
         duration_ms: u32,
     },
+}
+
+/// Target geometry for `phone swipe-catch`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwipeCatchTarget {
+    /// Explicit start and end coordinates.
+    Coords {
+        /// Starting screen point.
+        start: Point,
+        /// Ending screen point.
+        end: Point,
+    },
+    /// Cardinal direction resolved from screen dimensions.
+    Directed {
+        /// Swipe direction.
+        direction: Direction,
+    },
+}
+
+/// Parsed `phone swipe-catch` specification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwipeCatchSpec {
+    /// Flick start/end geometry or cardinal direction.
+    pub target: SwipeCatchTarget,
+    /// Normalized flick-catch timing and offset options.
+    pub opts: SwipeCatchOpts,
 }
 
 /// Parsed `phone browser` (alias `phone cdp`) subcommand.
@@ -1264,6 +1316,8 @@ pub enum Command {
     Type(TypeSpec),
     /// `phone swipe ...`
     Swipe(SwipeSpec),
+    /// `phone swipe-catch ...`
+    SwipeCatch(SwipeCatchSpec),
     /// `phone scroll <dir> [--amount <f>]`
     Scroll {
         /// Direction to scroll content.
@@ -1384,6 +1438,14 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
             }
             "--embedded-usbmuxd" => {
                 global.embedded_usbmuxd = true;
+                idx += 1;
+            }
+            "--humanize" => {
+                global.humanize = Some(true);
+                idx += 1;
+            }
+            "--no-humanize" => {
+                global.humanize = Some(false);
                 idx += 1;
             }
             "--daemon-sock" => {
@@ -1747,6 +1809,9 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
         "long-tap" | "longtap" | "longTap" => parse_tap_command(tail, true)?,
         "type" => Command::Type(parse_type(tail)?),
         "swipe" => Command::Swipe(parse_swipe(tail)?),
+        "swipe-catch" | "swipe_catch" | "swipeCatch" => {
+            Command::SwipeCatch(parse_swipe_catch(tail)?)
+        }
         "scroll" => parse_scroll(tail)?,
         "press" => parse_press(tail)?,
         "open" => parse_open(tail)?,
@@ -1794,10 +1859,11 @@ pub fn usage_for(verb: Option<&str>) -> &'static str {
         Some("doctor") => "Usage: phone doctor [ios|android|macos|cloud] [--ios-host <ip-or-host[:port]>] [--wda-url <url>] [--vphone-sock <path> | --vphone-url <url>] [--x86sim-bin <path> | --x86sim-url <url> | --x86sim-sock <path>] [--cloud] [--json]\n",
         Some("snapshot" | "tree") => "Usage: phone snapshot [--interactive|-i] [--read tree|hybrid] [--som] [--som-out <path>] [--screenshot [path]] [--base64] [--format <compact|markdown|json>] [--device <id-or-name>] [--platform <ios|android|macos>] [--cloud] [--json]\n",
         Some("read") => "Usage: phone read [--interactive|-i] [--read tree|hybrid] [--som] [--som-out <path>] [--screenshot [path]] [--base64] [--format <compact|markdown|json>] [--device <id-or-name>] [--platform <ios|android|macos>] [--cloud] [--json]\n",
-        Some("tap" | "long-tap" | "longtap") => "Usage: phone tap <ref> [--seq <n>] [--long] [--ms <50..10000>]\n       phone tap <x> <y> [--long] [--ms <50..10000>]\n       phone tap --text|--desc|--res <val> [--index <n>] [--long] [--ms <50..10000>]\n       phone long-tap <ref|x y|--text|--desc|--res> [--ms <50..10000>]\n",
-        Some("type") => "Usage: phone type <text> [--ref <eN> [--seq <n>] | --text|--desc|--res <val> [--index <n>]] [--clear] [--submit]\n",
-        Some("swipe") => "Usage: phone swipe <up|down|left|right> [--ms <n>]\n       phone swipe <x1> <y1> <x2> <y2> [--ms <n>]\n",
-        Some("scroll") => "Usage: phone scroll <up|down|left|right> [--amount <0.05..0.95>]\n",
+        Some("tap" | "long-tap" | "longtap") => "Usage: phone tap <ref> [--seq <n>] [--long] [--ms <50..10000>] [--humanize]\n       phone tap <x> <y> [--long] [--ms <50..10000>] [--humanize]\n       phone tap --text|--desc|--res <val> [--index <n>] [--long] [--ms <50..10000>] [--humanize]\n       phone long-tap <ref|x y|--text|--desc|--res> [--ms <50..10000>]\n",
+        Some("type") => "Usage: phone type <text> [--ref <eN> [--seq <n>] | --text|--desc|--res <val> [--index <n>]] [--clear] [--submit] [--humanize]\n",
+        Some("swipe") => "Usage: phone swipe <up|down|left|right> [--ms <n>] [--humanize]\n       phone swipe <x1> <y1> <x2> <y2> [--ms <n>] [--humanize]\n",
+        Some("swipe-catch" | "swipe_catch") => "Usage: phone swipe-catch <up|down|left|right> [--ms <1..5000>] [--catch-after-ms <0..300>] [--catch-hold-ms <100..300>] [--catch-back-px <0..5000>] [--humanize]\n       phone swipe-catch <x1> <y1> <x2> <y2> [--ms <1..5000>] [--catch-after-ms <0..300>] [--catch-hold-ms <100..300>] [--catch-back-px <0..5000>] [--humanize]\n",
+        Some("scroll") => "Usage: phone scroll <up|down|left|right> [--amount <0.05..0.95>] [--humanize]\n",
         Some("press") => "Usage: phone press <key>\n\nCore keys: home, back, enter, backspace, tab, escape, up, down, left, right, recent, search, volume-up, volume-down, power\nDesktop / macOS keys & chords: space, end, pageup, pagedown, forward_delete, f1..f12, a..z, 0..9, cmd+c, cmd+v, cmd+a, cmd+l, cmd+w, cmd+q, cmd+tab, cmd+space, cmd+shift+p, ctrl+..., alt+/opt+..., shift+...\nTV / D-pad / media keys: dpad_up (up), dpad_down (down), dpad_left (left), dpad_right (right), dpad_center (select, ok), menu, play_pause, media_play, media_pause, media_next, media_prev, rewind, fast_forward, channel_up, channel_down, mute, captions, guide, info\nWear OS / Watch keys: stem_primary (crown, watch_button), stem_1, stem_2, stem_3, sleep, wakeup\n",
         Some("open") => "Usage: phone open <app-name|bundle-id|package-name|url>\n",
         Some("no-thanks") => "Usage: phone no-thanks [--direct|--confirm] [--device <id-or-name>] [--platform <ios|android>] [--ios-host <ip-or-host[:port]>] [--wda-url <url>] [--vphone-sock <path> | --vphone-url <url>] [--json]\n",
@@ -3282,6 +3348,113 @@ fn parse_swipe(args: &[String]) -> Result<SwipeSpec, CliError> {
             "swipe expects <up|down|left|right> or <x1> <y1> <x2> <y2>",
         )),
     }
+}
+
+fn parse_swipe_catch(args: &[String]) -> Result<SwipeCatchSpec, CliError> {
+    let mut duration_ms: u32 = SWIPE_CATCH_DEFAULT_DURATION_MS;
+    let mut catch_after_ms: u32 = SWIPE_CATCH_DEFAULT_AFTER_MS;
+    let mut catch_hold_ms: u32 = SWIPE_CATCH_DEFAULT_HOLD_MS;
+    let mut catch_back_px: u32 = 0;
+    let mut positionals: Vec<String> = Vec::new();
+    let mut idx = 0usize;
+
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "--ms" || arg.starts_with("--ms=") {
+            let val = take_opt_value(args, &mut idx, "--ms")?;
+            duration_ms = val
+                .parse::<u32>()
+                .ok()
+                .filter(|&n| (1..=SWIPE_CATCH_MAX_DURATION_MS).contains(&n))
+                .ok_or_else(|| {
+                    CliError::bad_request(
+                        "bad_request",
+                        format!(
+                            "--ms must be an integer between 1 and {SWIPE_CATCH_MAX_DURATION_MS}"
+                        ),
+                    )
+                })?;
+        } else if arg == "--catch-after-ms" || arg.starts_with("--catch-after-ms=") {
+            let val = take_opt_value(args, &mut idx, "--catch-after-ms")?;
+            catch_after_ms = val
+                .parse::<u32>()
+                .ok()
+                .filter(|&n| n <= SWIPE_CATCH_MAX_AFTER_MS)
+                .ok_or_else(|| {
+                    CliError::bad_request(
+                        "bad_request",
+                        format!(
+                            "--catch-after-ms must be an integer between 0 and {SWIPE_CATCH_MAX_AFTER_MS}"
+                        ),
+                    )
+                })?;
+        } else if arg == "--catch-hold-ms" || arg.starts_with("--catch-hold-ms=") {
+            let val = take_opt_value(args, &mut idx, "--catch-hold-ms")?;
+            catch_hold_ms = val
+                .parse::<u32>()
+                .ok()
+                .filter(|&n| (SWIPE_CATCH_MIN_HOLD_MS..=SWIPE_CATCH_MAX_HOLD_MS).contains(&n))
+                .ok_or_else(|| {
+                    CliError::bad_request(
+                        "bad_request",
+                        format!(
+                            "--catch-hold-ms must be an integer between {SWIPE_CATCH_MIN_HOLD_MS} and {SWIPE_CATCH_MAX_HOLD_MS}"
+                        ),
+                    )
+                })?;
+        } else if arg == "--catch-back-px" || arg.starts_with("--catch-back-px=") {
+            let val = take_opt_value(args, &mut idx, "--catch-back-px")?;
+            catch_back_px = val
+                .parse::<u32>()
+                .ok()
+                .filter(|&n| n <= 5_000)
+                .ok_or_else(|| {
+                    CliError::bad_request(
+                        "bad_request",
+                        "--catch-back-px must be an integer between 0 and 5000",
+                    )
+                })?;
+        } else if arg.starts_with('-') && arg.parse::<i32>().is_err() {
+            return Err(CliError::bad_request(
+                "unsupported_option",
+                format!("unknown option \"{arg}\" for swipe-catch"),
+            ));
+        } else {
+            positionals.push(args[idx].clone());
+            idx += 1;
+        }
+    }
+
+    let opts = SwipeCatchOpts {
+        duration_ms,
+        catch_after_ms,
+        catch_hold_ms,
+        catch_back_px,
+    };
+
+    let target = match positionals.len() {
+        1 => SwipeCatchTarget::Directed {
+            direction: Direction::parse(&positionals[0])?,
+        },
+        4 => {
+            let x1 = parse_coord(&positionals[0], "x1")?;
+            let y1 = parse_coord(&positionals[1], "y1")?;
+            let x2 = parse_coord(&positionals[2], "x2")?;
+            let y2 = parse_coord(&positionals[3], "y2")?;
+            SwipeCatchTarget::Coords {
+                start: Point { x: x1, y: y1 },
+                end: Point { x: x2, y: y2 },
+            }
+        }
+        _ => {
+            return Err(CliError::bad_request(
+                "bad_request",
+                "swipe-catch expects <up|down|left|right> or <x1> <y1> <x2> <y2>",
+            ));
+        }
+    };
+
+    Ok(SwipeCatchSpec { target, opts })
 }
 
 fn parse_scroll(args: &[String]) -> Result<Command, CliError> {

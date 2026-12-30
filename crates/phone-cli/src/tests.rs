@@ -97,6 +97,7 @@ impl MockBackend {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    clickable: false,
                 },
                 InteractElement {
                     r#ref: None,
@@ -111,6 +112,7 @@ impl MockBackend {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    clickable: false,
                 },
                 InteractElement {
                     r#ref: None,
@@ -125,6 +127,7 @@ impl MockBackend {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    clickable: false,
                 },
             ],
             ..Self::default()
@@ -808,8 +811,8 @@ fn mcp_jsonrpc_handles_initialize_list_ping_notifications_and_tool_calls() {
     )
     .expect("tools/list reply");
     let tools = list["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 15);
-    assert_eq!(mcp_tool_definitions().len(), 15);
+    assert_eq!(tools.len(), 16);
+    assert_eq!(mcp_tool_definitions().len(), 16);
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|t| t.get("name").and_then(Value::as_str))
@@ -822,6 +825,7 @@ fn mcp_jsonrpc_handles_initialize_list_ping_notifications_and_tool_calls() {
         "phone_tap",
         "phone_type",
         "phone_swipe",
+        "phone_swipe_catch",
         "phone_scroll",
         "phone_press",
         "phone_open",
@@ -1107,6 +1111,7 @@ fn interactive_filter_ignores_false_android_checked_selected_flags() {
         selected: Some(false),
         disabled: Some(false),
         focused: None,
+        clickable: false,
     };
     let button = InteractElement {
         r#ref: Some("e1".to_string()),
@@ -1121,6 +1126,7 @@ fn interactive_filter_ignores_false_android_checked_selected_flags() {
         selected: Some(false),
         disabled: Some(false),
         focused: None,
+        clickable: false,
     };
     let selected_text = InteractElement {
         r#ref: Some("e2".to_string()),
@@ -1135,6 +1141,7 @@ fn interactive_filter_ignores_false_android_checked_selected_flags() {
         selected: Some(true),
         disabled: Some(false),
         focused: None,
+        clickable: false,
     };
     assert!(!crate::output::is_element_interactive(&layout));
     assert!(crate::output::is_element_interactive(&button));
@@ -1757,7 +1764,7 @@ fn wrapped_label_stays_with_its_own_snapshot() {
     let other = label_snapshot(
         r#"<hierarchy>
         <node class="android.widget.FrameLayout" clickable="true" enabled="true" bounds="[10,10][110,50]"/>
-        <node class="android.widget.TextView" text="Other" bounds="[10,10][110,50]"/>
+        <node class="android.widget.TextView" text="Other" bounds="[10,60][110,100]"/>
     </hierarchy>"#,
     );
     assert_unnamed_control(&other);
@@ -1820,7 +1827,7 @@ fn wrapped_label_ignores_siblings_omitted_wrappers_and_other_controls() {
         }
     }
     for body in [
-        format!("{button}</node>{text}"),
+        format!("{button}</node>{}", text.replace("110,50", "120,50")),
         format!("{button}{button}{text}</node></node>"),
         format!("{button}{}</node>", text.replace("110,50", "120,50")),
         format!("{button}{}</node>", text.replace("Other", "\u{fffc}")),
@@ -1829,6 +1836,120 @@ fn wrapped_label_ignores_siblings_omitted_wrappers_and_other_controls() {
     ] {
         let screen = label_snapshot(&format!("<hierarchy>{body}</hierarchy>"));
         assert_unnamed_control(&screen);
+    }
+}
+
+#[test]
+fn sibling_overlay_labels_recover_across_adb_and_helper_dex() {
+    let xml = r#"<hierarchy>
+        <node class="android.widget.FrameLayout" bounds="[0,0][400,800]">
+            <node class="android.view.View" content-desc="Filter" enabled="true" bounds="[16,40][116,120]" />
+            <node class="android.widget.Button" clickable="true" enabled="true" bounds="[16,40][116,120]" />
+            <node class="android.view.View" content-desc="Price" enabled="true" bounds="[128,40][248,120]">
+                <node class="android.widget.TextView" text="Price" enabled="true" bounds="[148,60][228,100]" />
+            </node>
+            <node class="android.widget.Button" clickable="true" enabled="true" bounds="[128,40][248,120]" />
+            <node class="android.view.View" enabled="true" bounds="[260,40][380,120]">
+                <node class="android.widget.TextView" text="Size" enabled="true" bounds="[280,60][360,100]" />
+            </node>
+            <node class="android.widget.Button" clickable="true" enabled="true" bounds="[260,40][380,120]" />
+            <node class="android.widget.Button" clickable="true" enabled="true" bounds="[16,140][160,200]" />
+            <node class="android.widget.TextView" text="Sort" enabled="true" bounds="[16,140][160,200]" />
+            <node class="android.widget.ImageView" content-desc="Favorite" enabled="true" bounds="[176,140][240,200]" />
+            <node class="android.widget.Button" clickable="true" enabled="true" bounds="[176,140][240,200]" />
+            <node class="android.widget.TextView" content-desc="Clear all" enabled="true" bounds="[256,140][380,200]" />
+            <node class="android.widget.Button" clickable="true" enabled="true" bounds="[256,140][380,200]" />
+        </node>
+    </hierarchy>"#;
+
+    for screen in label_snapshots(xml) {
+        let compact = interactive_text(&screen);
+        assert!(compact.contains("[e2] button \"Filter\""), "{compact}");
+        assert!(compact.contains("[e5] button \"Price\""), "{compact}");
+        assert!(compact.contains("[e8] button \"Size\""), "{compact}");
+        assert!(compact.contains("[e9] button \"Sort\""), "{compact}");
+        assert!(compact.contains("[e12] button \"Favorite\""), "{compact}");
+        assert!(compact.contains("[e14] button \"Clear all\""), "{compact}");
+
+        // Raw elements, full snapshot, JSON schema, and selectors stay unchanged.
+        for idx in [2, 5, 8, 9, 12, 14] {
+            assert!(screen.elements[idx].text.is_none());
+            assert!(screen.elements[idx].desc.is_none());
+        }
+        let full = crate::output::format_snapshot_compact(&screen, false);
+        assert!(full.contains("[e2] button\n"), "{full}");
+        let interactive_json = crate::output::snapshot_to_json(&screen, true);
+        let full_json = crate::output::snapshot_to_json(&screen, false);
+        for output in [&interactive_json, &full_json] {
+            assert!(output["elements"]
+                .as_array()
+                .expect("elements")
+                .iter()
+                .all(|el| el.get("label").is_none()));
+        }
+        let selector = lusor_drivers::Selector {
+            kind: lusor_drivers::SelectorKind::Text,
+            value: "Sort".into(),
+            index: None,
+            exact: true,
+        };
+        assert_eq!(
+            lusor_drivers::match_elements(&screen.elements, &selector),
+            [&screen.elements[10]]
+        );
+    }
+}
+
+#[test]
+fn sibling_overlay_labels_skip_sensitive_nested_actionable_and_page_containers() {
+    let text_sib = r#"<node class="android.widget.TextView" text="Secret" enabled="true" bounds="[10,10][110,50]" />"#;
+    let cases = [
+        // Editable or password control.
+        format!(
+            r#"<node class="android.widget.EditText" clickable="true" enabled="true" bounds="[10,10][110,50]" />{text_sib}"#
+        ),
+        format!(
+            r#"<node class="android.widget.Button" clickable="true" enabled="true" password="true" bounds="[10,10][110,50]" />{text_sib}"#
+        ),
+        // Password or actionable sibling.
+        format!(
+            r#"<node class="android.widget.Button" clickable="true" enabled="true" bounds="[10,10][110,50]" />{}"#,
+            text_sib.replace("/>", r#"password="true" />"#)
+        ),
+        format!(
+            r#"<node class="android.widget.Button" clickable="true" enabled="true" bounds="[10,10][110,50]" />{}"#,
+            text_sib.replace("/>", r#"clickable="true" />"#)
+        ),
+        format!(
+            r#"<node class="android.widget.Button" clickable="true" enabled="true" bounds="[10,10][110,50]" />{}"#,
+            text_sib.replace("/>", r#"focusable="true" />"#)
+        ),
+        // Sibling View containing an actionable or password child.
+        r#"<node class="android.widget.Button" clickable="true" enabled="true" bounds="[10,10][110,50]" /><node class="android.view.View" content-desc="Group" enabled="true" bounds="[10,10][110,50]"><node class="android.widget.TextView" text="Inner" clickable="true" enabled="true" bounds="[10,10][110,50]" /></node>"#.to_string(),
+        r#"<node class="android.widget.Button" clickable="true" enabled="true" bounds="[10,10][110,50]" /><node class="android.view.View" enabled="true" bounds="[10,10][110,50]"><node class="android.widget.TextView" text="PIN" password="true" enabled="true" bounds="[10,10][110,50]" /></node>"#.to_string(),
+        // Control with nested interactive child.
+        format!(
+            r#"<node class="android.widget.Button" clickable="true" enabled="true" bounds="[10,10][110,50]"><node class="android.widget.Button" clickable="true" enabled="true" bounds="[10,10][60,50]" /></node>{text_sib}"#
+        ),
+        // Page container (>= 55% of 800px height = 440px).
+        r#"<node class="android.widget.FrameLayout" clickable="true" enabled="true" bounds="[0,0][400,440]" /><node class="android.view.View" content-desc="Page" enabled="true" bounds="[0,0][400,440]" />"#.to_string(),
+        // Non-identical bounds sibling.
+        format!(
+            r#"<node class="android.widget.Button" clickable="true" enabled="true" bounds="[10,10][110,50]" />{}"#,
+            text_sib.replace("110,50", "111,50")
+        ),
+        // State conflict on sibling.
+        format!(
+            r#"<node class="android.widget.Button" clickable="true" enabled="true" bounds="[10,10][110,50]" />{}"#,
+            text_sib.replace("/>", r#"selected="true" />"#)
+        ),
+    ];
+
+    for body in cases {
+        let xml = format!("<hierarchy>{body}</hierarchy>");
+        for screen in label_snapshots(&xml) {
+            assert_unnamed_control(&screen);
+        }
     }
 }
 
@@ -2067,6 +2188,7 @@ fn snapshot_interactive_filter_keeps_clickable_textviews_and_drops_inert_wrapper
         selected: Some(false),
         disabled: Some(false),
         focused: None,
+        clickable: false,
     };
     let inert_text_view = InteractElement {
         r#ref: Some("e1".to_string()),
@@ -2081,6 +2203,7 @@ fn snapshot_interactive_filter_keeps_clickable_textviews_and_drops_inert_wrapper
         selected: Some(false),
         disabled: Some(false),
         focused: None,
+        clickable: false,
     };
     assert!(crate::output::is_element_interactive(&ios_text_view));
     assert!(!crate::output::is_element_interactive(&inert_text_view));
@@ -3142,6 +3265,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 selected: None,
                 disabled: None,
                 focused: None,
+                clickable: false,
             },
             InteractElement {
                 r#ref: Some("e1".to_string()),
@@ -3156,6 +3280,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 selected: None,
                 disabled: None,
                 focused: None,
+                clickable: false,
             },
             InteractElement {
                 r#ref: Some("e2".to_string()),
@@ -3170,6 +3295,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 selected: None,
                 disabled: None,
                 focused: None,
+                clickable: false,
             },
             InteractElement {
                 r#ref: Some("e3".to_string()),
@@ -3184,6 +3310,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 selected: None,
                 disabled: None,
                 focused: None,
+                clickable: false,
             },
             InteractElement {
                 r#ref: Some("e4".to_string()),
@@ -3198,6 +3325,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 selected: Some(true),
                 disabled: Some(true),
                 focused: None,
+                clickable: false,
             },
         ],
         formatted: None,
@@ -3855,12 +3983,19 @@ fn redacts_phone_numbers_as_people_write_them_in_other_countries() {
         "612 34 56 78",
         "601 234 567",
         "0532 123 45 67",
+        "01.23.45.67.89",
         "8 (912) 345-67-89",
+        "81012345678",
+        "81212345678",
+        "88121234567",
+        "89123456789",
+        "84951234567",
         "8123 4567",
         "2025550123",
         "12025550123",
         "13800138000",
         "+44 (0)20 7946 0958",
+        "+44.20.7946.0958",
         "+4532123456",
         "\u{09E6}\u{09E7}\u{09ED}\u{09E6}\u{09E6}-\u{09E6}\u{09E6}\u{09E6}\u{09E6}\u{09E6}\u{09E6}",
     ] {
@@ -3906,6 +4041,11 @@ fn keeps_numbers_that_are_not_private() {
         "1.234.567",
         "$1,299.00",
         "0.123456789",
+        "01.23456789",
+        "+0.12345678",
+        "+00.12345678",
+        "+01.23456789",
+        "+12.345678",
         "16.0.0.1234",
         "v0.7.2",
         "1080 x 2400",
@@ -3920,6 +4060,108 @@ fn keeps_numbers_that_are_not_private() {
     ] {
         assert_eq!(redact_pii_and_secrets(text), (text.to_string(), 0));
     }
+}
+
+#[test]
+fn strict_validation_rejects_unredacted_compact_russian_number_and_accepts_sanitized() {
+    use crate::map::{app_map_key, sanitize_app_map, validate_app_map, AppMap, AppMapScreen};
+
+    for number in ["81012345678", "81212345678", "88121234567", "89123456789"] {
+        let title = format!("Call {number}");
+        let mut dirty = AppMap {
+            schema_version: 1,
+            app: Some("com.example.phone".to_string()),
+            platform: "android".to_string(),
+            sanitized: true,
+            session_id: None,
+            screens: vec![AppMapScreen {
+                key: app_map_key("com.example.phone", &title, "detail"),
+                app: "com.example.phone".to_string(),
+                title,
+                layout: "detail".to_string(),
+                controls: vec![],
+            }],
+            edges: vec![],
+        };
+
+        let before = validate_app_map(&dirty, true);
+        assert!(
+            !before.valid,
+            "strict validation should reject unredacted {number}"
+        );
+        assert_eq!(
+            before.errors.len(),
+            1,
+            "expected only the title PII error for {number}, got: {:?}",
+            before.errors
+        );
+        assert_eq!(before.errors[0].code, "pii_phone");
+        assert_eq!(before.errors[0].path, "screens[0].title");
+
+        let report = sanitize_app_map(&mut dirty, true);
+        assert_eq!(report.redactions, 1);
+        assert_eq!(dirty.screens[0].title, "Call [redacted-phone]");
+
+        let after = validate_app_map(&dirty, true);
+        assert!(
+            after.valid,
+            "strict validation should pass after sanitizing {number}: {:?}",
+            after.errors
+        );
+    }
+}
+
+#[test]
+fn redacts_attached_plus_phone_number_and_rejects_in_strict_validation() {
+    use crate::map::{
+        app_map_key, redact_pii_and_secrets, sanitize_app_map, validate_app_map, AppMap,
+        AppMapScreen,
+    };
+
+    assert_eq!(
+        redact_pii_and_secrets("Call+12025550123"),
+        ("Call+[redacted-phone]".to_string(), 1)
+    );
+    for signed_decimal in ["+01.23456789", "+00.12345678", "01.23456789"] {
+        assert_eq!(
+            redact_pii_and_secrets(signed_decimal),
+            (signed_decimal.to_string(), 0)
+        );
+    }
+
+    let title = "Call+12025550123".to_string();
+    let mut dirty = AppMap {
+        schema_version: 1,
+        app: Some("com.example.phone".to_string()),
+        platform: "android".to_string(),
+        sanitized: true,
+        session_id: None,
+        screens: vec![AppMapScreen {
+            key: app_map_key("com.example.phone", &title, "detail"),
+            app: "com.example.phone".to_string(),
+            title,
+            layout: "detail".to_string(),
+            controls: vec![],
+        }],
+        edges: vec![],
+    };
+
+    let before = validate_app_map(&dirty, true);
+    assert!(!before.valid);
+    assert_eq!(before.errors.len(), 1);
+    assert_eq!(before.errors[0].code, "pii_phone");
+    assert_eq!(before.errors[0].path, "screens[0].title");
+
+    let report = sanitize_app_map(&mut dirty, true);
+    assert_eq!(report.redactions, 1);
+    assert_eq!(dirty.screens[0].title, "Call+[redacted-phone]");
+
+    let after = validate_app_map(&dirty, true);
+    assert!(
+        after.valid,
+        "strict validation should pass after sanitizing attached +phone: {:?}",
+        after.errors
+    );
 }
 
 #[test]
@@ -4117,7 +4359,7 @@ fn map_validate_and_sanitize_scrub_pii_secrets_points_and_remap_keys() {
 }
 
 #[test]
-fn redacts_github_gitlab_aws_stripe_npm_and_hugging_face_keys() {
+fn redacts_github_gitlab_aws_payment_provider_npm_and_hugging_face_keys() {
     use crate::map::redact_pii_and_secrets;
 
     // Built at run time, so secret scanners do not flag this file.
@@ -4230,6 +4472,7 @@ fn map_record_live_polling_infers_transitions_and_flushes_atomically() {
         selected: None,
         disabled: None,
         focused: None,
+        clickable: false,
     };
 
     let backend = SequenceBackend {
@@ -4349,6 +4592,7 @@ fn walk_bfs_denylist_dry_run_and_checkpoint_resume() {
                 selected: None,
                 disabled: None,
                 focused: None,
+                clickable: false,
             };
             match screen {
                 ScreenId::Home => vec![
@@ -5118,6 +5362,7 @@ fn walk_replay_aborts_on_wrong_screen_wrong_app_denylist_or_switch_control() {
         selected: None,
         disabled: None,
         focused: None,
+        clickable: false,
     };
 
     let root_app = "com.android.settings";
@@ -5994,6 +6239,7 @@ impl MockLiveDevice {
                 selected: None,
                 disabled: None,
                 focused: None,
+                clickable: false,
             }],
             actions_log: Arc::clone(&log),
         };
@@ -6864,6 +7110,7 @@ fn make_record_screen(
         selected: None,
         disabled: None,
         focused: None,
+        clickable: false,
     }];
     elements.extend(extra);
     SnapshotScreen {
@@ -7035,6 +7282,7 @@ fn record_mock_device_writes_steps_pngs_hashes_change_detection_and_unix_modes()
         selected: None,
         disabled: None,
         focused: None,
+        clickable: false,
     };
     let btn_shop = InteractElement {
         r#ref: Some("e1".to_string()),
@@ -7049,6 +7297,7 @@ fn record_mock_device_writes_steps_pngs_hashes_change_detection_and_unix_modes()
         selected: None,
         disabled: None,
         focused: None,
+        clickable: false,
     };
 
     let png_a = sample_png_bytes(1);
@@ -7440,6 +7689,7 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 selected: None,
                 disabled: None,
                 focused: None,
+                clickable: false,
             },
             InteractElement {
                 r#ref: Some("e2".to_string()),
@@ -7454,6 +7704,7 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 selected: None,
                 disabled: None,
                 focused: None,
+                clickable: false,
             },
             InteractElement {
                 r#ref: Some("e3".to_string()),
@@ -7468,6 +7719,7 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 selected: None,
                 disabled: None,
                 focused: None,
+                clickable: false,
             },
             InteractElement {
                 r#ref: Some("e4".to_string()),
@@ -7482,6 +7734,7 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 selected: None,
                 disabled: None,
                 focused: None,
+                clickable: false,
             },
         ],
     );
@@ -8116,6 +8369,7 @@ fn record_sanitize_redacts_quoted_password_values_and_json_keys() {
             selected: None,
             disabled: None,
             focused: None,
+            clickable: false,
         }],
     );
     let mut device = MockRecordDevice::new(
@@ -8327,6 +8581,7 @@ fn record_sanitize_redacts_multiline_json_quoted_passwords() {
             selected: None,
             disabled: None,
             focused: None,
+            clickable: false,
         }],
     );
     let mut device = MockRecordDevice::new(
@@ -11813,6 +12068,7 @@ fn snapshot_screenshot_attachment_png_dimensions_and_mcp_image_content() {
             selected: None,
             disabled: None,
             focused: None,
+            clickable: false,
         }],
         formatted: None,
     };
@@ -15671,7 +15927,7 @@ fn parses_mcp_http_and_add_and_lease_cli_arguments() {
     assert_eq!(snap.global.lease.as_deref(), Some("lease_abc"));
     assert_eq!(snap.global.wait_secs, Some(5));
 
-    assert_eq!(mcp_tool_definitions().len(), 15);
+    assert_eq!(mcp_tool_definitions().len(), 16);
     let (mcp_global, _) = parse_mcp_tool_call(
         "phone_snapshot",
         &json!({ "device": "dev-1", "lease": "lease_tok", "waitSecs": 7 }),
@@ -17150,6 +17406,7 @@ mod daemon_and_android_dex_tests {
                         selected: None,
                         disabled: None,
                         focused: None,
+                        clickable: false,
                     },
                     InteractElement {
                         r#ref: None,
@@ -17164,6 +17421,7 @@ mod daemon_and_android_dex_tests {
                         selected: None,
                         disabled: None,
                         focused: Some(true),
+                        clickable: false,
                     },
                 ],
                 formatted: None,
@@ -17702,6 +17960,7 @@ mod daemon_and_android_dex_tests {
                 selected: None,
                 disabled: None,
                 focused: None,
+                clickable: false,
             };
             self.inner.screen_reads.fetch_add(1, Ordering::SeqCst);
             Ok(RawScreen {
@@ -18181,6 +18440,7 @@ mod daemon_and_android_dex_tests {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    clickable: false,
                 }],
                 formatted: None,
             })
@@ -19886,6 +20146,7 @@ mod vision_hybrid_tests {
             selected: None,
             disabled: None,
             focused: None,
+            clickable: false,
         };
         let raw_ax = RawScreen {
             size: Some(ScreenSize::new(390, 844)),
@@ -20085,6 +20346,7 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
                     selected: None,
                     disabled: None,
                     focused: None,
+                    clickable: false,
                 },
                 InteractElement {
                     r#ref: Some("e1".to_string()),
@@ -20099,6 +20361,7 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
                     selected: None,
                     disabled: None,
                     focused: None,
+                    clickable: false,
                 },
             ],
             formatted: None,
@@ -20197,7 +20460,7 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
     #[allow(clippy::too_many_lines)]
     fn vision_mcp_snapshot_som_and_rejects_caller_overrides() {
         let defs = mcp_tool_definitions();
-        assert_eq!(defs.len(), 15);
+        assert_eq!(defs.len(), 16);
         let snap_def = defs
             .iter()
             .find(|t| t["name"] == "phone_snapshot")
@@ -20264,6 +20527,7 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
                 selected: None,
                 disabled: None,
                 focused: None,
+                clickable: false,
             }],
             formatted: None,
         };
@@ -20786,6 +21050,7 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
                 selected: None,
                 disabled: None,
                 focused: None,
+                clickable: false,
             }],
             formatted: None,
         };
@@ -21424,6 +21689,7 @@ fn daemon_endpoint_change_invalidates_persisted_snapshot_and_bounds_resolver_tim
                     selected: None,
                     disabled: None,
                     focused: None,
+                    clickable: false,
                 }],
                 formatted: None,
             })
@@ -22046,6 +22312,7 @@ fn daemon_discovered_wda_endpoint_change_invalidates_refs_and_reopens_actor() {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    clickable: false,
                 }],
                 formatted: None,
             })
@@ -22407,7 +22674,7 @@ fn parses_macos_platform_aliases_doctor_long_tap_and_mcp_validation() {
     assert!(parse_args(&s(&["--platform", "macos", "--direct-adb", "devices"])).is_err());
 
     let defs = mcp_tool_definitions();
-    assert_eq!(defs.len(), 15);
+    assert_eq!(defs.len(), 16);
     let snap_def = defs
         .iter()
         .find(|d| d["name"] == "phone_snapshot")
@@ -24565,7 +24832,7 @@ fn map_ios_driver_error_preserves_call_in_progress_and_remote_pairing_codes() {
 #[test]
 fn mcp_schema_and_routing_expose_ios_host_on_device_tools_only() {
     let defs = mcp_tool_definitions();
-    assert_eq!(defs.len(), 15);
+    assert_eq!(defs.len(), 16);
 
     for def in &defs {
         let name = def["name"].as_str().expect("tool name");

@@ -2,6 +2,8 @@
 
 Let your agent control any phone.
 
+![phone-cli: control a real iPhone or Android phone from your terminal](.github/assets/phone-cli-hero.jpg)
+
 <p align="center">
   <a href="https://github.com/lusor-ai/phone-cli/actions/workflows/ci.yml"><img src="https://github.com/lusor-ai/phone-cli/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://www.npmjs.com/package/phone-cli"><img src="https://badgen.net/npm/v/phone-cli" alt="npm version"></a>
@@ -45,9 +47,9 @@ You can also run without installing globally via `npx -y phone-cli devices`. Glo
 
 Prebuilt npm and GitHub Release binaries ship for macOS (`arm64`, `x64`) and Linux (`x64`). Windows and Linux (`arm64`) require building from source with Rust (`git clone https://github.com/lusor-ai/phone-cli && cd phone-cli/crates && cargo build --release -p phone-cli`).
 
-## Included in v0.7.2
+## Included in v0.7.3
 
-`phone-cli` `v0.7.2` on [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) ships all 27 flat CLI commands, `--format <compact|markdown|json>` (alias `md`), all 4 embedded skill files, and all 16 MCP tool names (over stdio or loopback Streamable HTTP):
+`phone-cli` `v0.7.3` on [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) ships all 28 flat CLI commands, `--format <compact|markdown|json>` (alias `md`), all 4 embedded skill files, and all 16 MCP tool names (over stdio or loopback Streamable HTTP):
 
 - **Dedicated `phone no-thanks` command (`v0.7.1`).** Uninstalls Claude (`com.anthropic.claude`) from the selected local iPhone or Android device via Android Settings App Info or iOS SpringBoard Home Screen hold (with multi-page discovery across 25+ languages and strict identity and safety refusals) and verifies removal; pass `--direct` (`--confirm`) to confirm direct OS uninstall.
 
@@ -226,6 +228,7 @@ Passing `--seq <n>` on `phone tap` or `phone type --ref` rejects stale refs when
 | `--cloud` | Run the command against Lusor Cloud phones using `LUSOR_API_KEY`. |
 | `--daemon` | Route eligible local commands through the persistent warm local daemon (also `PHONE_CLI_DAEMON=1`). |
 | `--daemon-sock <path>` | Override the daemon Unix socket path (or Windows TCP descriptor path; also `PHONE_CLI_DAEMON_SOCK`). |
+| `--humanize` | Use natural touch motion on `tap`, `type`, `swipe`, `scroll`, and `swipe-catch` (curved ease-in-out swipes, element-clamped tap jitter and holds, and natural typing cadence; also `PHONE_CLI_HUMANIZE=1`, default off). |
 | `--session <name>`, `--id <name>` | Override the default per-device session stored in `~/.phone-cli/sessions/`. |
 | `--lease <token>` | Pass an active device lease token returned by `phone claim` or `phone lease acquire` when targeting a leased device. |
 | `--wait-secs <0..3600>` | Wait up to `N` seconds for a leased device to become free instead of failing immediately. |
@@ -234,7 +237,7 @@ Passing `--seq <n>` on `phone tap` or `phone type --ref` rejects stale refs when
 
 ### Commands
 
-All 27 flat CLI commands shipped in `v0.7.2`:
+All 28 flat CLI commands:
 
 | Command | Usage | Description |
 | --- | --- | --- |
@@ -245,8 +248,9 @@ All 27 flat CLI commands shipped in `v0.7.2`:
 | `read` | `phone read [-i] [--read tree\|hybrid] [--som] [--som-out <path>] [--screenshot [path]] [--base64]` | Read the active screen as clean Markdown by default (override with `--format compact` or `--json`), with optional `--read hybrid`, `--som` overlay (local-only), and `--screenshot` capture. |
 | `tap` | `phone tap <ref> [--seq <n>]` / `phone tap <x> <y>` / `phone tap --text\|--desc\|--res <val> [--index <n>]` | Tap a snapshot ref with optional `seq` guard, exact coordinates, or a live 0-based selector. |
 | `type` | `phone type <text> [--ref <eN> [--seq <n>] \| --text\|--desc\|--res <val> [--index <n>]] [--clear] [--submit]` | Enter ASCII or Unicode text into the focused field or a targeted element, with optional `seq` guard, 0-based selector `--index`, clear, and submit. |
-| `swipe` | `phone swipe <x1> <y1> <x2> <y2> [--ms <n>]` / `phone swipe <up\|down\|left\|right> [--ms <n>]` | Perform a coordinate swipe or a directional swipe, with optional duration in milliseconds (`--ms`, `1` to `60000`, default `300`). |
-| `scroll` | `phone scroll <up\|down\|left\|right> [--amount <0.05..0.95>]` | Scroll in a direction by a screen fraction (recommended `0.05` to `0.95`, accepted `(0.0, 1.0]`, default `0.6`). |
+| `swipe` | `phone swipe <x1> <y1> <x2> <y2> [--ms <n>]` / `phone swipe <up\|down\|left\|right> [--ms <n>]` | Perform a coordinate swipe or a directional swipe, with optional duration in milliseconds (`--ms`, `1` to `60000`, default `300`) and optional `--humanize`. |
+| `swipe-catch` | `phone swipe-catch <up\|down\|left\|right\|x1 y1 x2 y2> [--ms <1..5000>] [--catch-after-ms <0..300>] [--catch-hold-ms <100..300>] [--catch-back-px <0..5000>]` | Perform a guarded flick swipe followed by a catch stop to brake scroll momentum cleanly inside screen bounds (local-only; uses on-device Helper DEX `swipe_catch` on Android, native stop-before-lift hold or WDA catch on iOS, and host-side fallback elsewhere; supports `--humanize`). |
+| `scroll` | `phone scroll <up\|down\|left\|right> [--amount <0.05..0.95>]` | Scroll in a direction by a screen fraction (recommended `0.05` to `0.95`, accepted `(0.0, 1.0]`, default `0.6`, optional `--humanize`). |
 | `press` | `phone press <key>` | Send a core key (`home`, `back`, `enter`, `backspace`, `tab`, `escape`, `up`, `down`, `left`, `right`, `recent`, `search`, `volume-up`, `volume-down`, `power`), TV D-pad or media remote key (`dpad_up`, `dpad_down`, `dpad_left`, `dpad_right`, `dpad_center`/`select`/`ok`, `menu`, `play_pause`, `media_play`, `media_pause`, `media_next`, `media_prev`, `rewind`, `fast_forward`, `channel_up`, `channel_down`, `mute`, `captions`, `guide`, `info`), or Wear OS / Watch key (`stem_primary`/`crown`/`watch_button`, `stem_1`, `stem_2`, `stem_3`, `sleep`, `wakeup`). |
 | `open` | `phone open <app-or-url>` | Launch an app by bundle ID, package name, app alias, or URL. |
 | `no-thanks` | `phone no-thanks [--direct]` | Uninstall Claude (`com.anthropic.claude`) from the connected iPhone or Android phone via Settings or Home Screen hold (pass `--direct` to confirm direct uninstall) and verify removal. |

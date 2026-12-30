@@ -2658,7 +2658,7 @@ fn is_phone_boundary_before(bytes: &[u8], idx: usize) -> bool {
         return true;
     }
     let prev = bytes[idx - 1];
-    !(prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'.' || prev == b'/')
+    !(prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'.' | b'/'))
 }
 
 /// True when `idx` continues a longer run of digit groups, such as the `12` in `2026-12`.
@@ -2772,7 +2772,7 @@ fn match_prefixed_secret(bytes: &[u8], start: usize) -> Option<usize> {
         (b"xoxr-", 8),
         (b"AIza", 12),
         (b"lusor_", 8),
-        // Stripe secret and restricted keys. Publishable `pk_` keys are meant to be public.
+        // Payment-provider secret and restricted keys. Publishable `pk_` keys are meant to be public.
         (b"sk_live_", 16),
         (b"sk_test_", 16),
         (b"rk_live_", 16),
@@ -2965,9 +2965,13 @@ fn match_phone_number(bytes: &[u8], start: usize) -> Option<usize> {
         return None;
     }
 
-    // International `+` numbers: 8..=15 digits (with or without separators).
+    let number = &bytes[start..cur];
+
+    // International `+` numbers: 8..=15 digits (with or without separators),
+    // excluding single-dot signed decimals such as `+0.12345678` or `+12.345678`.
     if has_plus {
-        return (8..=15).contains(&digits).then_some(cur);
+        let single_dot_decimal = separators == 1 && number.contains(&b'.');
+        return (!single_dot_decimal && (8..=15).contains(&digits)).then_some(cur);
     }
 
     // Domestic separated phone numbers (e.g. `555-123-4567`, `(555) 123-4567`, `010-1234-5678`):
@@ -2983,13 +2987,14 @@ fn match_phone_number(bytes: &[u8], start: usize) -> Option<usize> {
         return Some(cur);
     }
 
-    let number = &bytes[start..cur];
     let mut lead = number.iter().copied().filter(u8::is_ascii_digit);
     let lead = (lead.next()?, lead.next()?);
 
     // National numbers with a trunk `0`, however they are grouped (`07700 900123`,
-    // `06 39 98 00 01`, `01700000000`). A decimal such as `0.123456789` is not one.
-    if lead.0 == b'0' && (9..=12).contains(&digits) && !number.starts_with(b"0.") {
+    // `06 39 98 00 01`, `01700000000`). A single-dot decimal such as `0.123456789`
+    // or `01.23456789` is not one.
+    if lead.0 == b'0' && (9..=12).contains(&digits) && !(separators == 1 && number.contains(&b'.'))
+    {
         return Some(cur);
     }
 
@@ -2998,10 +3003,10 @@ fn match_phone_number(bytes: &[u8], start: usize) -> Option<usize> {
         return None;
     }
     if separators == 0 {
-        // `2025550123`, `12025550123`, `13800138000`. Unix timestamps start with 1.
+        // `2025550123`, `12025550123`, `13800138000`, `89123456789`. Unix timestamps start with 1.
         let plausible = match digits {
             10 => lead.0 >= b'2',
-            11 => lead.0 == b'1' && lead.1 >= b'2',
+            11 => (lead.0 == b'1' && lead.1 >= b'2') || lead.0 == b'8',
             _ => false,
         };
         return plausible.then_some(cur);

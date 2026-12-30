@@ -1290,6 +1290,21 @@ pub fn run_cloud_swipe(
     ))
 }
 
+/// Runs `phone --cloud swipe-catch`.
+///
+/// # Errors
+///
+/// Returns exit-2 `unsupported_cloud_option` because guarded flick-catch runs on local devices.
+pub fn run_cloud_swipe_catch(
+    _global: &GlobalOptions,
+    _spec: &crate::cli::SwipeCatchSpec,
+) -> Result<CommandOutput, CliError> {
+    Err(CliError::bad_request(
+        "unsupported_cloud_option",
+        "swipe-catch is a local-device gesture and is not supported with --cloud; omit --cloud to run on a local Android or iOS device",
+    ))
+}
+
 /// Runs `phone --cloud scroll`.
 ///
 /// # Errors

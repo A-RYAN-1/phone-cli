@@ -527,6 +527,16 @@ pub fn parse_mcp_tool_call(
     if let Some(cloud) = args.get("cloud").and_then(Value::as_bool) {
         global.cloud = cloud;
     }
+    if let Some(raw_humanize) = args.get("humanize") {
+        if let Some(val) = raw_humanize.as_bool() {
+            global.humanize = Some(val);
+        } else if !raw_humanize.is_null() {
+            return Err(CliError::bad_request(
+                "bad_request",
+                "humanize must be a boolean",
+            ));
+        }
+    }
     if global.ios_host.is_some() {
         if global.cloud {
             return Err(CliError::bad_request(
@@ -709,6 +719,7 @@ pub fn parse_mcp_tool_call(
         "phone_tap" => parse_mcp_tap_command(args)?,
         "phone_type" => Command::Type(parse_mcp_type(args)?),
         "phone_swipe" => Command::Swipe(parse_mcp_swipe(args)?),
+        "phone_swipe_catch" => Command::SwipeCatch(parse_mcp_swipe_catch(args)?),
         "phone_scroll" => {
             let dir_str = args
                 .get("direction")
@@ -1113,6 +1124,119 @@ fn parse_mcp_swipe(args: &Value) -> Result<SwipeSpec, CliError> {
     ))
 }
 
+fn parse_mcp_u32_opt(
+    args: &Value,
+    camel: &str,
+    snake: &str,
+    default: u32,
+    min: u32,
+    max: u32,
+) -> Result<u32, CliError> {
+    let raw = args.get(camel).or_else(|| args.get(snake));
+    match raw {
+        None | Some(Value::Null) => Ok(default),
+        Some(val) => {
+            let parsed = val
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|&n| (min..=max).contains(&n))
+                .ok_or_else(|| {
+                    CliError::bad_request(
+                        "bad_request",
+                        format!("{camel} must be an integer between {min} and {max}"),
+                    )
+                })?;
+            Ok(parsed)
+        }
+    }
+}
+
+fn parse_mcp_swipe_catch(args: &Value) -> Result<crate::cli::SwipeCatchSpec, CliError> {
+    use lusor_drivers::humanize::{
+        SwipeCatchOpts, SWIPE_CATCH_DEFAULT_AFTER_MS, SWIPE_CATCH_DEFAULT_DURATION_MS,
+        SWIPE_CATCH_DEFAULT_HOLD_MS, SWIPE_CATCH_MAX_AFTER_MS, SWIPE_CATCH_MAX_DURATION_MS,
+        SWIPE_CATCH_MAX_HOLD_MS, SWIPE_CATCH_MIN_HOLD_MS,
+    };
+
+    let duration_ms = match args
+        .get("ms")
+        .or_else(|| args.get("durationMs"))
+        .or_else(|| args.get("duration_ms"))
+    {
+        None | Some(Value::Null) => SWIPE_CATCH_DEFAULT_DURATION_MS,
+        Some(val) => val
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| (1..=SWIPE_CATCH_MAX_DURATION_MS).contains(&n))
+            .ok_or_else(|| {
+                CliError::bad_request(
+                    "bad_request",
+                    format!("ms must be an integer between 1 and {SWIPE_CATCH_MAX_DURATION_MS}"),
+                )
+            })?,
+    };
+    let catch_after_ms = parse_mcp_u32_opt(
+        args,
+        "catchAfterMs",
+        "catch_after_ms",
+        SWIPE_CATCH_DEFAULT_AFTER_MS,
+        0,
+        SWIPE_CATCH_MAX_AFTER_MS,
+    )?;
+    let catch_hold_ms = parse_mcp_u32_opt(
+        args,
+        "catchHoldMs",
+        "catch_hold_ms",
+        SWIPE_CATCH_DEFAULT_HOLD_MS,
+        SWIPE_CATCH_MIN_HOLD_MS,
+        SWIPE_CATCH_MAX_HOLD_MS,
+    )?;
+    let catch_back_px = parse_mcp_u32_opt(args, "catchBackPx", "catch_back_px", 0, 0, 5_000)?;
+
+    let opts = SwipeCatchOpts {
+        duration_ms,
+        catch_after_ms,
+        catch_hold_ms,
+        catch_back_px,
+    };
+
+    if let Some(dir) = args.get("direction").and_then(Value::as_str) {
+        return Ok(crate::cli::SwipeCatchSpec {
+            target: crate::cli::SwipeCatchTarget::Directed {
+                direction: Direction::parse(dir)?,
+            },
+            opts,
+        });
+    }
+    if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+        args.get("x1").and_then(Value::as_i64),
+        args.get("y1").and_then(Value::as_i64),
+        args.get("x2").and_then(Value::as_i64),
+        args.get("y2").and_then(Value::as_i64),
+    ) {
+        let p1 = Point {
+            x: i32::try_from(x1)
+                .map_err(|_| CliError::bad_request("bad_request", "x1 out of range"))?,
+            y: i32::try_from(y1)
+                .map_err(|_| CliError::bad_request("bad_request", "y1 out of range"))?,
+        };
+        let p2 = Point {
+            x: i32::try_from(x2)
+                .map_err(|_| CliError::bad_request("bad_request", "x2 out of range"))?,
+            y: i32::try_from(y2)
+                .map_err(|_| CliError::bad_request("bad_request", "y2 out of range"))?,
+        };
+        return Ok(crate::cli::SwipeCatchSpec {
+            target: crate::cli::SwipeCatchTarget::Coords { start: p1, end: p2 },
+            opts,
+        });
+    }
+    Err(CliError::bad_request(
+        "bad_request",
+        "phone_swipe_catch requires direction or x1, y1, x2, y2",
+    ))
+}
+
 fn parse_mcp_map_input(args: &Value) -> Result<MapInput, CliError> {
     if args.as_object().is_some_and(|obj| obj.contains_key("path")) {
         return Err(CliError::bad_request(
@@ -1135,7 +1259,7 @@ fn parse_mcp_map_input(args: &Value) -> Result<MapInput, CliError> {
     Ok(MapInput::Inline(map_val.clone()))
 }
 
-/// Returns the list of 15 MCP tool definitions exposed by `phone mcp`.
+/// Returns the list of 16 MCP tool definitions exposed by `phone mcp`.
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn mcp_tool_definitions() -> Vec<Value> {
@@ -1230,6 +1354,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                     "index": { "type": "integer" },
                     "long": { "type": "boolean", "description": "Press and hold instead of a quick tap (default false)." },
                     "durationMs": { "type": "integer", "minimum": 50, "maximum": 10000, "description": "Hold duration in milliseconds for long tap (implies long: true; default 600)." },
+                    "humanize": { "type": "boolean", "description": "Use natural touch motion with clamped coordinate jitter and natural tap hold (default false)." },
                     "device": { "type": "string" },
                     "platform": { "type": "string", "enum": ["ios", "android", "macos"] },
                     "cloud": { "type": "boolean" },
@@ -1255,6 +1380,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                     "index": { "type": "integer" },
                     "clear": { "type": "boolean" },
                     "submit": { "type": "boolean" },
+                    "humanize": { "type": "boolean", "description": "Use natural per-chunk typing cadence (default false)." },
                     "device": { "type": "string" },
                     "platform": { "type": "string", "enum": ["ios", "android", "macos"] },
                     "cloud": { "type": "boolean" },
@@ -1276,6 +1402,32 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                     "x2": { "type": "integer" },
                     "y2": { "type": "integer" },
                     "ms": { "type": "integer" },
+                    "humanize": { "type": "boolean", "description": "Use natural curved Bezier swipe motion with ease-in-out timing (default false)." },
+                    "device": { "type": "string" },
+                    "platform": { "type": "string", "enum": ["ios", "android", "macos"] },
+                    "cloud": { "type": "boolean" },
+                    "session": { "type": "string" },
+                    "lease": { "type": "string" },
+                    "waitSecs": { "type": "integer", "minimum": 0, "maximum": 3600 }
+                }
+            }),
+        ),
+        tool_def(
+            "phone_swipe_catch",
+            "Perform a guarded flick swipe followed by a catch stop to brake scroll momentum cleanly inside screen bounds.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "direction": { "type": "string", "enum": ["up", "down", "left", "right"] },
+                    "x1": { "type": "integer" },
+                    "y1": { "type": "integer" },
+                    "x2": { "type": "integer" },
+                    "y2": { "type": "integer" },
+                    "ms": { "type": "integer", "minimum": 1, "maximum": 5000, "description": "Flick duration in milliseconds (default 300)." },
+                    "catchAfterMs": { "type": "integer", "minimum": 0, "maximum": 300, "description": "Delay in milliseconds between flick lift and catch touch (default 150)." },
+                    "catchHoldMs": { "type": "integer", "minimum": 100, "maximum": 300, "description": "Catch hold duration in milliseconds (default 150)." },
+                    "catchBackPx": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Distance in pixels/points to step back along the swipe axis before catching (default 0)." },
+                    "humanize": { "type": "boolean", "description": "Apply natural touch motion alongside swipe-catch (default false)." },
                     "device": { "type": "string" },
                     "platform": { "type": "string", "enum": ["ios", "android", "macos"] },
                     "cloud": { "type": "boolean" },
@@ -1294,6 +1446,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "direction": { "type": "string", "enum": ["up", "down", "left", "right"] },
                     "amount": { "type": "number" },
+                    "humanize": { "type": "boolean", "description": "Use natural curved scroll motion with ease-in-out timing (default false)." },
                     "device": { "type": "string" },
                     "platform": { "type": "string", "enum": ["ios", "android", "macos"] },
                     "cloud": { "type": "boolean" },
@@ -1432,6 +1585,7 @@ fn tool_def(name: &str, description: &str, mut input_schema: Value) -> Value {
         "phone_tap",
         "phone_type",
         "phone_swipe",
+        "phone_swipe_catch",
         "phone_scroll",
         "phone_press",
         "phone_open",

@@ -1314,6 +1314,7 @@ fn collect_vphone_elements(node: &Value, out: &mut Vec<InteractElement>) {
                 selected,
                 disabled,
                 focused,
+                clickable,
             });
         }
     }

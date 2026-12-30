@@ -2,6 +2,8 @@
 
 에이전트가 어떤 폰이든 직접 제어할 수 있게 합니다.
 
+![phone-cli: 터미널에서 실제 iPhone 또는 Android 폰을 제어하세요](.github/assets/phone-cli-hero.jpg)
+
 <p align="center">
   <a href="https://github.com/lusor-ai/phone-cli/actions/workflows/ci.yml"><img src="https://github.com/lusor-ai/phone-cli/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://www.npmjs.com/package/phone-cli"><img src="https://badgen.net/npm/v/phone-cli" alt="npm version"></a>
@@ -45,9 +47,9 @@ phone snapshot
 
 사전 빌드된 npm 및 GitHub Release 바이너리는 macOS(`arm64`, `x64`)와 Linux(`x64`)를 지원합니다. Windows와 Linux(`arm64`)는 Rust로 소스에서 빌드해야 합니다(`git clone https://github.com/lusor-ai/phone-cli && cd phone-cli/crates && cargo build --release -p phone-cli`).
 
-## v0.7.2에 포함된 기능
+## v0.7.3에 포함된 기능
 
-[github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli)의 `phone-cli` `v0.7.2`는 27개의 플랫 CLI 명령어 전체, `--format <compact|markdown|json>`(별칭 `md`), 내장 스킬 파일 4개, MCP 도구 이름 16개(stdio 및 루프백 Streamable HTTP)를 제공합니다.
+[github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli)의 `phone-cli` `v0.7.3`는 28개의 플랫 CLI 명령어 전체, `--format <compact|markdown|json>`(별칭 `md`), 내장 스킬 파일 4개, MCP 도구 이름 16개(stdio 및 루프백 Streamable HTTP)를 제공합니다.
 
 - **전용 `phone no-thanks` 명령어 (`v0.7.1`).** 연결된 로컬 iPhone 또는 Android 기기에서 설정 앱 정보 또는 iOS 홈 화면 길게 누르기를 통해 Claude(`com.anthropic.claude`)를 제거하고 삭제를 검증합니다(25개 이상 언어와 다중 페이지 SpringBoard 지원, 모호한 상태에서는 안전하게 거부; 직접 OS 제거는 `--direct` / `--confirm`으로 명시 확인).
 
@@ -225,6 +227,7 @@ phone browser tabs
 | `--cloud` | `LUSOR_API_KEY`를 사용해 Lusor Cloud 폰에서 명령어를 실행합니다. |
 | `--daemon` | 로컬 명령어를 영구 웜 로컬 데몬으로 라우팅합니다(환경 변수 `PHONE_CLI_DAEMON=1`). |
 | `--daemon-sock <path>` | 데몬 Unix 소켓 경로를 재정의합니다(환경 변수 `PHONE_CLI_DAEMON_SOCK`). |
+| `--humanize` | `tap`, `type`, `swipe`, `scroll`, `swipe-catch`에 자연스러운 터치 모션(곡선 이즈 인/아웃 스와이프, 요소 범위 내 탭 지터와 홀드, 자연스러운 타이핑 리듬)을 적용합니다(환경 변수 `PHONE_CLI_HUMANIZE=1`, 기본 꺼짐). |
 | `--session <name>`, `--id <name>` | `~/.phone-cli/sessions/`에 저장되는 기본 기기별 세션 이름을 재정의합니다. |
 | `--lease <token>` | `phone claim` 또는 `phone lease acquire`로 발급받은 활성 기기 리스 토큰을 전달합니다. |
 | `--wait-secs <0..3600>` | 리스된 기기가 해제될 때까지 최대 `N`초 대기합니다. |
@@ -233,7 +236,7 @@ phone browser tabs
 
 ### 명령어
 
-`v0.7.2`에 포함된 27개의 플랫 CLI 명령어입니다.
+28개의 플랫 CLI 명령어입니다.
 
 | 명령어 | 사용법 | 설명 |
 | --- | --- | --- |
@@ -244,8 +247,9 @@ phone browser tabs
 | `read` | `phone read [-i] [--read tree\|hybrid] [--som] [--som-out <path>] [--screenshot [path]] [--base64]` | 현재 화면을 기본적으로 깔끔한 Markdown으로 읽고(`--format compact` 또는 `--json`으로 변경 가능), `--read hybrid`, `--som`(로컬 전용), `--screenshot` 캡처를 지원합니다. |
 | `tap` | `phone tap <ref> [--seq <n>]` / `phone tap <x> <y>` / `phone tap --text\|--desc\|--res <val> [--index <n>]` | 선택적 `seq` 가드가 있는 스냅샷 참조, 정확한 좌표, 또는 실시간 0 기반 셀렉터를 탭합니다. |
 | `type` | `phone type <text> [--ref <eN> [--seq <n>] \| --text\|--desc\|--res <val> [--index <n>]] [--clear] [--submit]` | 포커스된 입력창이나 지정한 요소에 ASCII 또는 유니코드 텍스트를 입력합니다. 선택적 `seq` 가드, 0 기반 셀렉터 `--index`, 지우기, 제출을 지원합니다. |
-| `swipe` | `phone swipe <x1> <y1> <x2> <y2> [--ms <n>]` / `phone swipe <up\|down\|left\|right> [--ms <n>]` | 좌표 스와이프 또는 방향 스와이프를 수행합니다. 지속 시간(`--ms`, `1`~`60000`, 기본값 `300`)을 선택할 수 있습니다. |
-| `scroll` | `phone scroll <up\|down\|left\|right> [--amount <0.05..0.95>]` | 지정 방향으로 화면 비율만큼 스크롤합니다(권장 `0.05`~`0.95`, 허용 `(0.0, 1.0]`, 기본값 `0.6`). |
+| `swipe` | `phone swipe <x1> <y1> <x2> <y2> [--ms <n>]` / `phone swipe <up\|down\|left\|right> [--ms <n>]` | 좌표 스와이프 또는 방향 스와이프를 수행합니다. 지속 시간(`--ms`, `1`~`60000`, 기본값 `300`)과 `--humanize`를 선택할 수 있습니다. |
+| `swipe-catch` | `phone swipe-catch <up\|down\|left\|right\|x1 y1 x2 y2> [--ms <1..5000>] [--catch-after-ms <0..300>] [--catch-hold-ms <100..300>] [--catch-back-px <0..5000>]` | 화면 경계 안에서 플릭 스와이프 후 관성을 멈추는 가드된 캐치 정지 제스처를 수행합니다(로컬 전용; Android Helper DEX `swipe_catch`, iOS 네이티브 정지 홀드 또는 WDA 캐치, 그 외 호스트 폴백 사용; `--humanize` 지원). |
+| `scroll` | `phone scroll <up\|down\|left\|right> [--amount <0.05..0.95>]` | 지정 방향으로 화면 비율만큼 스크롤합니다(권장 `0.05`~`0.95`, 허용 `(0.0, 1.0]`, 기본값 `0.6`, `--humanize` 지원). |
 | `press` | `phone press <key>` | 핵심 키(`home`, `back`, `enter`, `backspace`, `tab`, `escape`, `up`, `down`, `left`, `right`, `recent`, `search`, `volume-up`, `volume-down`, `power`), TV D-pad 및 미디어 리모컨 키(`dpad_up`, `dpad_down`, `dpad_left`, `dpad_right`, `dpad_center`/`select`/`ok`, `menu`, `play_pause`, `media_play`, `media_pause`, `media_next`, `media_prev`, `rewind`, `fast_forward`, `channel_up`, `channel_down`, `mute`, `captions`, `guide`, `info`), Wear OS / Watch 키(`stem_primary`/`crown`/`watch_button`, `stem_1`, `stem_2`, `stem_3`, `sleep`, `wakeup`)를 전송합니다. |
 | `open` | `phone open <app-or-url>` | 번들 ID, 패키지 이름, 앱 별칭, 또는 URL로 앱을 실행합니다. |
 | `no-thanks` | `phone no-thanks [--direct]` | 연결된 iPhone 또는 Android 폰에서 설정 또는 홈 화면 길게 누르기를 통해 Claude(`com.anthropic.claude`)를 제거하고 삭제를 검증합니다(직접 제거 확인은 `--direct`). |

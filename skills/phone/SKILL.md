@@ -21,7 +21,7 @@ If `phone` is not installed or no phone is connected yet, read `https://github.c
 
 ## Capabilities
 
-`phone-cli` ships all 27 flat CLI commands (`devices`, `doctor`, `snapshot`/`tree`, `read`, `tap`, `type`, `swipe`, `scroll`, `press`, `open`, `no-thanks`, `screenshot`, `browser`/`cdp`, `map`, `walk`, `live`, `record`, `watch`, `wda`, `setup vision`/`vision`, `android pair`, `skill`, `claim`, `release`, `lease`, `daemon`, `mcp`), multi-device `formFactor` and `deviceOs` detection (including preserved `simctl` `deviceTypeIdentifier` for renamed Apple Simulators, Android TV, Fire TV, Wear OS, local `vphone-cli` 3.x guests, and Linux `x86sim` simulators), persistent warm local daemon (`phone daemon` + `--daemon`) with resident Android Helper DEX acceleration, serverless pure-Rust Direct ADB (`--direct-adb`, `phone android pair`) and embedded Linux `usbmuxd` (`--embedded-usbmuxd`), per-device TTL leases (`phone claim` / `phone release` and `phone lease` + `--lease`/`--wait-secs`), Streamable HTTP MCP (`phone mcp --http`) and `phone mcp add`, opt-in zero-key local hybrid vision (`phone setup vision`, `--read tree|hybrid`, `--som` Set-of-Mark overlays), real device names with `phone devices rename` and `phone devices wifi`, smart ready-device auto-selection, combined `snapshot --screenshot` / `read --screenshot`, `phone live` overlays and Stop control, `--format <compact|markdown|json>` (alias `md`), multi-agent `phone skill install` auto-detection, all 4 embedded skill files, and all 16 MCP tool names (15 in `tools/list` plus `phone_cdp` alias).
+`phone-cli` ships all 28 flat CLI commands (`devices`, `doctor`, `snapshot`/`tree`, `read`, `tap`, `type`, `swipe`, `swipe-catch`, `scroll`, `press`, `open`, `no-thanks`, `screenshot`, `browser`/`cdp`, `map`, `walk`, `live`, `record`, `watch`, `wda`, `setup vision`/`vision`, `android pair`, `skill`, `claim`, `release`, `lease`, `daemon`, `mcp`), multi-device `formFactor` and `deviceOs` detection (including preserved `simctl` `deviceTypeIdentifier` for renamed Apple Simulators, Android TV, Fire TV, Wear OS, local `vphone-cli` 3.x guests, and Linux `x86sim` simulators), persistent warm local daemon (`phone daemon` + `--daemon`) with resident Android Helper DEX acceleration, optional natural touch motion (`--humanize` / `PHONE_CLI_HUMANIZE=1`) and guarded flick-catch (`swipe-catch`), serverless pure-Rust Direct ADB (`--direct-adb`, `phone android pair`) and embedded Linux `usbmuxd` (`--embedded-usbmuxd`), per-device TTL leases (`phone claim` / `phone release` and `phone lease` + `--lease`/`--wait-secs`), Streamable HTTP MCP (`phone mcp --http`) and `phone mcp add`, opt-in zero-key local hybrid vision (`phone setup vision`, `--read tree|hybrid`, `--som` Set-of-Mark overlays), real device names with `phone devices rename` and `phone devices wifi`, smart ready-device auto-selection, combined `snapshot --screenshot` / `read --screenshot`, `phone live` overlays and Stop control, `--format <compact|markdown|json>` (alias `md`), multi-agent `phone skill install` auto-detection, all 4 embedded skill files, and all 17 MCP tool names (16 in `tools/list` plus `phone_cdp` alias).
 
 ## Connection paths
 
@@ -53,6 +53,7 @@ Every command accepts these flags:
 - `--cloud`: Run the command against Lusor Cloud Phones instead of a local device.
 - `--daemon`: Route eligible local commands through the persistent warm local daemon (env `PHONE_CLI_DAEMON=1`).
 - `--daemon-sock <path>`: Override the daemon Unix socket path (env `PHONE_CLI_DAEMON_SOCK`).
+- `--humanize`: Enable natural touch motion on `tap`, `type`, `swipe`, `swipe-catch`, and `scroll` (curved swipes, element-clamped tap jitter and holds, and natural typing cadence; env `PHONE_CLI_HUMANIZE=1`, default off).
 - `--session <name>`, `--id <name>`: Name the session state file. Defaults to an automatic per-device session stored under `~/.phone-cli/sessions/`.
 - `--lease <token>`: Supply an active device lease token returned by `phone claim` or `phone lease acquire`.
 - `--wait-secs <0..3600>`: Wait up to `N` seconds for a leased device to become free.
@@ -122,15 +123,22 @@ phone type "alice@example.com" --text "Email" --clear
 phone type "hello" --desc "Message input"
 phone type "12345" --res "com.example:id/code"
 
-# Swipe by coordinates or direction (<up|down|left|right> [--ms <n>])
+# Swipe by coordinates or direction (<up|down|left|right> [--ms <n>] [--humanize])
 phone swipe 200 700 200 200 --ms 300
 phone swipe up --ms 300
+phone swipe up --humanize
 phone swipe down
 phone swipe left
 phone swipe right
 
+# Guarded flick-catch to brake scroll momentum cleanly inside screen bounds (local-only)
+phone swipe-catch up
+phone swipe-catch up --ms 260 --catch-after-ms 140 --catch-hold-ms 160 --catch-back-px 24
+phone swipe-catch 540 1800 540 500 --humanize
+
 # Scroll by direction with optional amount (0.05..0.95 recommended, default 0.6)
 phone scroll down --amount 0.6
+phone scroll down --humanize
 phone scroll up
 
 # Press a hardware, keyboard, TV remote, or watch key

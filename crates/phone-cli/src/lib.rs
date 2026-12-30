@@ -40,6 +40,8 @@ pub mod wda;
 pub mod x86sim;
 
 #[cfg(test)]
+mod humanize_tests;
+#[cfg(test)]
 mod permission_guard_tests;
 #[cfg(test)]
 mod tests;
@@ -261,6 +263,13 @@ pub fn dispatch_command(
                 cloud::run_cloud_swipe(global, spec)
             } else {
                 backend::run_local_swipe(global, spec)
+            }
+        }
+        Command::SwipeCatch(spec) => {
+            if global.cloud {
+                cloud::run_cloud_swipe_catch(global, spec)
+            } else {
+                backend::run_local_swipe_catch(global, spec)
             }
         }
         Command::Scroll { direction, amount } => {

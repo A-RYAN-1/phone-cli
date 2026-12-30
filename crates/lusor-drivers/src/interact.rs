@@ -12,7 +12,7 @@
 
 use std::fmt;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lusor_format::{
     is_js_whitespace, js_round_midpoint, trim_js_whitespace, NodeRange, Platform, StructuredNode,
@@ -21,6 +21,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::adb::MAX_TEXT_CHARS;
+use crate::humanize::{
+    plan_host_swipe_catch, plan_humanized_swipe, plan_humanized_tap, plan_humanized_type,
+    HostSwipeCatchPlan, HumanizeRng, HumanizedSwipeOutcome, HumanizedTapOutcome, SwipeCatchOpts,
+    SwipeCatchOutcome, SwipeWaypoint,
+};
 use crate::uiautomator::ScreenSize;
 
 /// Axis-aligned bounding rectangle formatted as `[x, y, width, height]`.
@@ -72,6 +77,10 @@ pub struct InteractElement {
     /// Focused state when reported (for example Android `focused="true"` or iOS focus trait).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focused: Option<bool>,
+    /// Clickable state when reported (for example Android `clickable="true"`).
+    /// Skipped during serialization so the public element JSON schema stays unchanged.
+    #[serde(skip)]
+    pub clickable: bool,
 }
 
 impl InteractElement {
@@ -93,6 +102,7 @@ impl InteractElement {
             selected: node.flags.selected,
             disabled: (!node.flags.enabled).then_some(true),
             focused: node.flags.focused.then_some(true),
+            clickable: node.flags.clickable,
         }
     }
 
@@ -397,6 +407,184 @@ pub enum FillDispatch {
     },
 }
 
+/// Outcome of [`InteractEngine::tap_humanized`] with resolved target metadata and hold status.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HumanizedTapDispatch {
+    /// Resolved target updated to the effective jittered tap point.
+    pub resolved: ResolvedTarget,
+    /// Effective contact hold duration in milliseconds when known, or `None` when chosen on-device.
+    pub hold_ms: Option<u32>,
+    /// Whether the underlying driver applied a contact hold duration.
+    pub hold_applied: bool,
+}
+
+/// Checks whether a host-fallback catch touch at `catch_point` would land on an actionable
+/// control or keyboard overlay in `elements`, returning the guard skip reason when unsafe.
+#[must_use]
+pub fn host_swipe_catch_hazard(
+    catch_point: Point,
+    elements: &[InteractElement],
+) -> Option<&'static str> {
+    let mut saw_control = false;
+    let mut saw_overlay = false;
+    for el in elements {
+        if el.disabled == Some(true) {
+            continue;
+        }
+        let [x, y, w, h] = el.frame;
+        if w <= 0 || h <= 0 {
+            continue;
+        }
+        let right = x.saturating_add(w);
+        let bottom = y.saturating_add(h);
+        if catch_point.x < x
+            || catch_point.x >= right
+            || catch_point.y < y
+            || catch_point.y >= bottom
+        {
+            continue;
+        }
+        let lower = el.class.to_ascii_lowercase();
+        let short = lower
+            .rsplit('.')
+            .next()
+            .unwrap_or(&lower)
+            .strip_prefix("xcuielementtype")
+            .unwrap_or_else(|| lower.rsplit('.').next().unwrap_or(&lower));
+        if el.checked == Some(true)
+            || matches!(
+                short,
+                "switch"
+                    | "toggle"
+                    | "checkbox"
+                    | "radiobutton"
+                    | "togglebutton"
+                    | "compoundbutton"
+            )
+        {
+            return Some("end_on_toggle");
+        }
+        if short == "key" || short.contains("keyboard") {
+            saw_overlay = true;
+            continue;
+        }
+        let is_android_static_text = lower == "android.widget.textview" && !el.clickable;
+        if el.clickable
+            || el.is_slider()
+            || el.is_picker_wheel()
+            || el.selected == Some(true)
+            || el.focused == Some(true)
+            || (!is_android_static_text
+                && (short.contains("button")
+                    || matches!(
+                        short,
+                        "edittext"
+                            | "textfield"
+                            | "securetextfield"
+                            | "searchfield"
+                            | "textinput"
+                            | "autocompletetextview"
+                            | "textview"
+                            | "link"
+                            | "stepper"
+                            | "segmentedcontrol"
+                            | "picker"
+                            | "datepicker"
+                            | "spinner"
+                            | "combobox"
+                            | "dropdown"
+                            | "menu"
+                            | "menuitem"
+                            | "tab"
+                            | "chip"
+                            | "pageindicator"
+                            | "colorwell"
+                            | "ratingbar"
+                    )))
+        {
+            saw_control = true;
+        }
+    }
+    if saw_overlay {
+        Some("end_on_overlay")
+    } else if saw_control {
+        Some("end_on_control")
+    } else {
+        None
+    }
+}
+
+/// Completes the guarded post-flick catch phase for host-fallback `swipe_catch`: evaluates the
+/// post-flick `read_result` against actionable controls, deducts read latency from
+/// `catch_after_ms` relative to `flick_done`, and holds at `plan.catch_point` only when safe.
+///
+/// # Errors
+///
+/// Returns a descriptive error string when the catch hold dispatch fails.
+pub fn run_guarded_host_swipe_catch<H>(
+    plan: HostSwipeCatchPlan,
+    catch_back_px: u32,
+    flick_done: Instant,
+    read_result: Result<RawScreen, String>,
+    hold_catch: H,
+) -> Result<SwipeCatchOutcome, String>
+where
+    H: FnOnce(Point, u32) -> Result<(), String>,
+{
+    let skip_reason = match read_result {
+        Ok(screen_now) => {
+            let has_usable_elements = screen_now
+                .elements
+                .iter()
+                .any(|el| el.frame[2] > 0 && el.frame[3] > 0);
+            if has_usable_elements {
+                host_swipe_catch_hazard(plan.catch_point, &screen_now.elements)
+            } else {
+                Some("end_not_readable")
+            }
+        }
+        Err(_) => Some("end_not_readable"),
+    };
+    if let Some(reason) = skip_reason {
+        return Ok(SwipeCatchOutcome {
+            start: plan.start,
+            end: plan.end,
+            duration_ms: plan.duration_ms,
+            catch_after_ms: plan.catch_after_ms,
+            catch_hold_ms: plan.catch_hold_ms,
+            catch_back_px,
+            lift_ms: None,
+            catch_gap_ms: Some(-1),
+            late_ms: None,
+            catch_moved_px: Some(0.0),
+            skip_reason: Some(reason.to_string()),
+            mode: "host-fallback".to_string(),
+        });
+    }
+    let elapsed_ms = u32::try_from(flick_done.elapsed().as_millis()).unwrap_or(u32::MAX);
+    if let Some(remaining_ms) = plan.catch_after_ms.checked_sub(elapsed_ms) {
+        if remaining_ms > 0 {
+            thread::sleep(Duration::from_millis(u64::from(remaining_ms)));
+        }
+    }
+    let measured_gap_ms = i64::try_from(flick_done.elapsed().as_millis()).unwrap_or(i64::MAX);
+    hold_catch(plan.catch_point, plan.catch_hold_ms)?;
+    Ok(SwipeCatchOutcome {
+        start: plan.start,
+        end: plan.end,
+        duration_ms: plan.duration_ms,
+        catch_after_ms: plan.catch_after_ms,
+        catch_hold_ms: plan.catch_hold_ms,
+        catch_back_px,
+        lift_ms: None,
+        catch_gap_ms: Some(measured_gap_ms),
+        late_ms: None,
+        catch_moved_px: Some(0.0),
+        skip_reason: None,
+        mode: "host-fallback".to_string(),
+    })
+}
+
 /// Device transport abstraction implemented by local drivers and test mocks.
 pub trait InteractBackend {
     /// Target mobile platform (`Platform::Android` or `Platform::Ios`).
@@ -424,6 +612,44 @@ pub trait InteractBackend {
     /// Returns a descriptive error string on driver failure.
     fn tap(&mut self, point: Point) -> Result<(), String>;
 
+    /// Taps `point` and holds contact for `hold_ms` milliseconds before lifting.
+    ///
+    /// Returns `Ok(true)` when `hold_ms` was applied, or `Ok(false)` when the driver fell back
+    /// to a plain tap without applying the hold duration. Defaults to a stationary press-and-hold
+    /// via [`Self::swipe`] so planned natural holds (`45..=110 ms`) are not discarded.
+    ///
+    /// # Errors
+    ///
+    /// Returns a descriptive error string on driver failure.
+    fn tap_with_hold(&mut self, point: Point, hold_ms: u32) -> Result<bool, String> {
+        self.swipe(point, point, hold_ms.max(1))?;
+        Ok(true)
+    }
+
+    /// Taps `point` using natural touch motion (bounded jitter clamped inside `frame` and
+    /// `screen`, plus a natural contact hold duration).
+    ///
+    /// Defaults to host-side jitter and hold planning dispatched through [`Self::tap_with_hold`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a descriptive error string on driver failure.
+    fn tap_humanized(
+        &mut self,
+        point: Point,
+        frame: Option<Frame>,
+        screen: Option<ScreenSize>,
+    ) -> Result<HumanizedTapOutcome, String> {
+        let mut rng = HumanizeRng::from_entropy();
+        let plan = plan_humanized_tap(point, frame, screen, &mut rng);
+        let hold_applied = self.tap_with_hold(plan.point, plan.hold_ms)?;
+        Ok(HumanizedTapOutcome {
+            point: plan.point,
+            hold_ms: Some(plan.hold_ms),
+            hold_applied,
+        })
+    }
+
     /// Checks whether bare untargeted typing is safe before sending text or invalidating
     /// the active snapshot.
     ///
@@ -444,6 +670,25 @@ pub trait InteractBackend {
     /// Returns a descriptive error string on driver failure.
     fn type_text(&mut self, text: &str, clear: bool) -> Result<(), String>;
 
+    /// Types text into the focused field with randomized per-chunk typing cadence.
+    ///
+    /// Defaults to host-side chunked [`Self::type_text`] calls with randomized pauses.
+    ///
+    /// # Errors
+    ///
+    /// Returns a descriptive error string on driver failure.
+    fn type_text_humanized(&mut self, text: &str, clear: bool) -> Result<(), String> {
+        let mut rng = HumanizeRng::from_entropy();
+        let steps = plan_humanized_type(text, &mut rng);
+        for (idx, step) in steps.iter().enumerate() {
+            if step.delay_before_ms > 0 {
+                thread::sleep(Duration::from_millis(u64::from(step.delay_before_ms)));
+            }
+            self.type_text(&step.chunk, clear && idx == 0)?;
+        }
+        Ok(())
+    }
+
     /// Sets a picker wheel value directly (used only on iOS `PickerWheel` targets).
     ///
     /// # Errors
@@ -457,6 +702,109 @@ pub trait InteractBackend {
     ///
     /// Returns a descriptive error string on driver failure.
     fn swipe(&mut self, start: Point, end: Point, duration_ms: u32) -> Result<(), String>;
+
+    /// Dispatches a continuous touch trajectory along `waypoints` (with `fallback_duration_ms`
+    /// used when the driver only supports 2-point straight swipes).
+    ///
+    /// Returns `Ok(true)` when intermediate waypoints were dispatched continuously, or
+    /// `Ok(false)` when the driver collapsed the trajectory to a 2-point straight swipe.
+    ///
+    /// # Errors
+    ///
+    /// Returns a descriptive error string on driver failure.
+    fn swipe_waypoints(
+        &mut self,
+        waypoints: &[SwipeWaypoint],
+        fallback_duration_ms: u32,
+    ) -> Result<bool, String> {
+        let (Some(first), Some(last)) = (waypoints.first(), waypoints.last()) else {
+            return Ok(true);
+        };
+        self.swipe(first.point, last.point, fallback_duration_ms.max(1))?;
+        Ok(false)
+    }
+
+    /// Swipes from `start` to `end` over `duration_ms` with natural touch motion.
+    ///
+    /// Defaults to host-side quadratic Bezier planning dispatched through
+    /// [`Self::swipe_waypoints`], explicitly reporting a limitation when the driver collapses
+    /// intermediate waypoints to a straight 2-point swipe.
+    ///
+    /// # Errors
+    ///
+    /// Returns a descriptive error string on driver failure.
+    fn swipe_humanized(
+        &mut self,
+        start: Point,
+        end: Point,
+        duration_ms: u32,
+        screen: Option<ScreenSize>,
+    ) -> Result<HumanizedSwipeOutcome, String> {
+        let mut rng = HumanizeRng::from_entropy();
+        let plan = plan_humanized_swipe(start, end, duration_ms, screen, &mut rng);
+        let curved = self.swipe_waypoints(&plan.waypoints, plan.duration_ms)?;
+        let limitation = (!curved && plan.waypoints.len() > 2).then(|| {
+            "driver supports 2-point swipes only; dispatched jittered endpoints and duration without intermediate curved waypoints"
+                .to_string()
+        });
+        Ok(HumanizedSwipeOutcome {
+            start: plan.start,
+            end: plan.end,
+            duration_ms: plan.duration_ms,
+            waypoints: plan.waypoints.len(),
+            curved,
+            limitation,
+        })
+    }
+
+    /// Performs a guarded flick-catch gesture (flick from `start` to `end`, then catch-stop
+    /// momentum inside `screen` bounds).
+    ///
+    /// Defaults to host-side flick + actionable-control screen guard + stationary catch hold.
+    ///
+    /// # Errors
+    ///
+    /// Returns a descriptive error string on invalid bounds or driver failure.
+    fn swipe_catch(
+        &mut self,
+        start: Point,
+        end: Point,
+        opts: SwipeCatchOpts,
+        screen: Option<ScreenSize>,
+        humanize: bool,
+    ) -> Result<SwipeCatchOutcome, String> {
+        let norm = opts.clamped();
+        let (eff_start, eff_end, eff_dur, waypoints) = if humanize {
+            let mut rng = HumanizeRng::from_entropy();
+            let h = plan_humanized_swipe(start, end, norm.duration_ms, screen, &mut rng);
+            (h.start, h.end, h.duration_ms, Some(h.waypoints))
+        } else {
+            (start, end, norm.duration_ms, None)
+        };
+        let plan = plan_host_swipe_catch(
+            eff_start,
+            eff_end,
+            SwipeCatchOpts {
+                duration_ms: eff_dur,
+                ..norm
+            },
+            screen,
+        )?;
+        if let Some(wps) = waypoints.as_deref() {
+            let _ = self.swipe_waypoints(wps, plan.duration_ms)?;
+        } else {
+            self.swipe(plan.start, plan.end, plan.duration_ms)?;
+        }
+        let flick_done = Instant::now();
+        let read_res = self.read_screen();
+        run_guarded_host_swipe_catch(
+            plan,
+            norm.catch_back_px,
+            flick_done,
+            read_res,
+            |catch_pt, hold_ms| self.swipe(catch_pt, catch_pt, hold_ms),
+        )
+    }
 
     /// Presses a named key or numeric keycode.
     ///
@@ -621,6 +969,14 @@ fn frames_intersect(a: Frame, b: Frame) -> bool {
     ax1 < bx2 && bx1 < ax2 && ay1 < by2 && by1 < ay2
 }
 
+/// Returns `true` when `el` is an Android status or navigation bar background that carries
+/// no state of its own, so it can appear or disappear between turns without invalidating a
+/// restored snapshot.
+///
+/// State is compared against `Some(true)` rather than tested for `None`, because Android
+/// `uiautomator` emits `checked` and `selected` on every node it dumps and
+/// [`InteractElement::from_structured_node`] keeps both verbatim. A bar background therefore
+/// arrives carrying `Some(false)`, so a `None` test would never match one on a real device.
 fn is_transient_system_bar_chrome(
     platform: Platform,
     el: &InteractElement,
@@ -645,7 +1001,7 @@ fn is_transient_system_bar_chrome(
             .value
             .as_deref()
             .is_none_or(|v| trim_js_whitespace(v).is_empty())
-        && el.checked.is_none()
+        && el.checked != Some(true)
         && el.selected != Some(true)
         && el.focused != Some(true)
         && el.range.is_none()
@@ -1121,6 +1477,32 @@ impl<B: InteractBackend> InteractEngine<B> {
         Ok(resolved)
     }
 
+    /// Resolves `target`, invalidates the active snapshot, and dispatches a natural jittered tap
+    /// clamped inside the resolved element frame and screen bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns target resolution errors (including [`InteractError::StaleRef`]) or driver errors.
+    pub fn tap_humanized(
+        &mut self,
+        target: &Target,
+    ) -> Result<HumanizedTapDispatch, InteractError> {
+        let mut resolved = self.resolve_target(target)?;
+        let screen = self.active_snapshot.as_ref().and_then(|s| s.size);
+        let frame = resolved.element.as_ref().map(|e| e.frame);
+        self.invalidate();
+        let outcome = self
+            .backend
+            .tap_humanized(resolved.point, frame, screen)
+            .map_err(InteractError::Driver)?;
+        resolved.point = outcome.point;
+        Ok(HumanizedTapDispatch {
+            resolved,
+            hold_ms: outcome.hold_ms,
+            hold_applied: outcome.hold_applied,
+        })
+    }
+
     /// Fills `target` with `text`.
     ///
     /// Validates `text` (non-empty, no NUL bytes, within [`MAX_TEXT_CHARS`]) before resolving
@@ -1163,6 +1545,50 @@ impl<B: InteractBackend> InteractEngine<B> {
         Ok(FillDispatch::TapAndType { resolved })
     }
 
+    /// Fills `target` with `text` using natural tap jitter/hold and natural typing cadence.
+    ///
+    /// # Errors
+    ///
+    /// Returns validation, target resolution (including [`InteractError::StaleRef`]), or driver errors.
+    pub fn fill_humanized(
+        &mut self,
+        target: &Target,
+        text: &str,
+        clear: bool,
+    ) -> Result<FillDispatch, InteractError> {
+        validate_engine_text(text, "fill")?;
+        let mut resolved = self.resolve_target(target)?;
+        let screen = self.active_snapshot.as_ref().and_then(|s| s.size);
+        let frame = resolved.element.as_ref().map(|e| e.frame);
+        self.invalidate();
+
+        // INVARIANT: only iOS PickerWheel targets bypass tap and call set_value.
+        if self.backend.platform() == Platform::Ios {
+            if let Some(el) = &resolved.element {
+                if el.is_picker_wheel() {
+                    let el_frame = el.frame;
+                    self.backend
+                        .set_value(el_frame, text)
+                        .map_err(InteractError::Driver)?;
+                    return Ok(FillDispatch::SetValue {
+                        resolved,
+                        frame: el_frame,
+                    });
+                }
+            }
+        }
+
+        let tap_outcome = self
+            .backend
+            .tap_humanized(resolved.point, frame, screen)
+            .map_err(InteractError::Driver)?;
+        resolved.point = tap_outcome.point;
+        self.backend
+            .type_text_humanized(text, clear)
+            .map_err(InteractError::Driver)?;
+        Ok(FillDispatch::TapAndType { resolved })
+    }
+
     /// Dispatches a swipe and invalidates the active snapshot.
     ///
     /// # Errors
@@ -1186,6 +1612,57 @@ impl<B: InteractBackend> InteractEngine<B> {
             .map_err(InteractError::Driver)
     }
 
+    /// Dispatches a natural curved swipe and invalidates the active snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InteractError::InvalidTarget`] on invalid coordinates or duration,
+    /// or [`InteractError::Driver`] on driver failure.
+    pub fn swipe_humanized(
+        &mut self,
+        start: Point,
+        end: Point,
+        duration_ms: u32,
+        screen: Option<ScreenSize>,
+    ) -> Result<HumanizedSwipeOutcome, InteractError> {
+        if start.x < 0 || start.y < 0 || end.x < 0 || end.y < 0 || duration_ms == 0 {
+            return Err(InteractError::InvalidTarget(
+                "swipe requires non-negative coordinates and positive durationMs".to_string(),
+            ));
+        }
+        let resolved_screen = screen.or_else(|| self.active_snapshot.as_ref().and_then(|s| s.size));
+        self.invalidate();
+        self.backend
+            .swipe_humanized(start, end, duration_ms, resolved_screen)
+            .map_err(InteractError::Driver)
+    }
+
+    /// Dispatches a guarded flick-catch gesture and invalidates the active snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InteractError::InvalidTarget`] on invalid coordinates or duration,
+    /// or [`InteractError::Driver`] on driver failure.
+    pub fn swipe_catch(
+        &mut self,
+        start: Point,
+        end: Point,
+        opts: SwipeCatchOpts,
+        screen: Option<ScreenSize>,
+        humanize: bool,
+    ) -> Result<SwipeCatchOutcome, InteractError> {
+        if start.x < 0 || start.y < 0 || end.x < 0 || end.y < 0 || opts.duration_ms == 0 {
+            return Err(InteractError::InvalidTarget(
+                "swipe-catch requires non-negative coordinates and positive durationMs".to_string(),
+            ));
+        }
+        let resolved_screen = screen.or_else(|| self.active_snapshot.as_ref().and_then(|s| s.size));
+        self.invalidate();
+        self.backend
+            .swipe_catch(start, end, opts, resolved_screen, humanize)
+            .map_err(InteractError::Driver)
+    }
+
     /// Types into the currently focused field and invalidates the active snapshot.
     ///
     /// Invokes [`InteractBackend::check_untargeted_type`] before invalidating the active snapshot
@@ -1203,6 +1680,26 @@ impl<B: InteractBackend> InteractEngine<B> {
         self.invalidate();
         self.backend
             .type_text(text, clear)
+            .map_err(InteractError::Driver)
+    }
+
+    /// Types into the currently focused field using natural per-chunk cadence and invalidates
+    /// the active snapshot.
+    ///
+    /// Invokes [`InteractBackend::check_untargeted_type`] before invalidating or sending text.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InteractError::InvalidTarget`] on invalid text or [`InteractError::Driver`]
+    /// if the backend refuses untargeted typing or fails to send text.
+    pub fn type_text_humanized(&mut self, text: &str, clear: bool) -> Result<(), InteractError> {
+        validate_engine_text(text, "type")?;
+        self.backend
+            .check_untargeted_type()
+            .map_err(InteractError::Driver)?;
+        self.invalidate();
+        self.backend
+            .type_text_humanized(text, clear)
             .map_err(InteractError::Driver)
     }
 
@@ -1272,6 +1769,7 @@ impl<B: InteractBackend> InteractEngine<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::uiautomator::parse_uiautomator_xml;
 
     #[derive(Debug, PartialEq)]
     enum Call {
@@ -1399,6 +1897,7 @@ mod tests {
             selected: None,
             disabled: None,
             focused: None,
+            clickable: false,
         }
     }
 
@@ -2478,5 +2977,81 @@ mod tests {
             .expect_err("system bar node overlapping saved target must trigger StaleRef");
         assert!(matches!(err, InteractError::StaleRef(_)));
         assert_eq!(turn2.backend().calls, vec![Call::ReadScreen]);
+    }
+
+    /// Android `uiautomator` reports `checked="false"` on every node, so elements built by
+    /// the real parser carry `checked: Some(false)` and never `None`. These fixtures go
+    /// through [`parse_uiautomator_xml`] rather than `sample_el` so the system bar
+    /// tolerance is exercised with the state the Android pipeline actually produces.
+    fn android_elements_from_xml(xml: &str) -> Vec<InteractElement> {
+        parse_uiautomator_xml(xml, ScreenSize::new(1080, 2400))
+            .iter()
+            .map(InteractElement::from_structured_node)
+            .collect()
+    }
+
+    const ANDROID_XML_WITH_BARS: &str = r#"<hierarchy rotation="0">
+  <node index="0" text="" resource-id="android:id/statusBarBackground" class="android.view.View" package="com.android.systemui" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[0,0][1080,96]" />
+  <node index="1" text="Save" resource-id="com.example.app:id/save" class="android.widget.Button" package="com.example.app" content-desc="" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[100,500][500,620]" />
+  <node index="2" text="" resource-id="android:id/navigationBarBackground" class="android.view.View" package="com.android.systemui" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[0,2274][1080,2400]" />
+</hierarchy>"#;
+
+    const ANDROID_XML_WITHOUT_BARS: &str = r#"<hierarchy rotation="0">
+  <node index="0" text="Save" resource-id="com.example.app:id/save" class="android.widget.Button" package="com.example.app" content-desc="" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[100,500][500,620]" />
+</hierarchy>"#;
+
+    #[test]
+    fn treats_parser_reported_unchecked_system_bars_as_transient_chrome() {
+        let els = android_elements_from_xml(ANDROID_XML_WITH_BARS);
+        assert_eq!(els.len(), 3, "the parser keeps both bar backgrounds");
+
+        for el in &els {
+            assert_eq!(
+                el.checked,
+                Some(false),
+                "the Android parser reports checked on every node, including {:?}",
+                el.id
+            );
+        }
+
+        assert!(
+            is_transient_system_bar_chrome(Platform::Android, &els[0], None),
+            "statusBarBackground reported as unchecked is inert chrome"
+        );
+        assert!(
+            is_transient_system_bar_chrome(Platform::Android, &els[2], None),
+            "navigationBarBackground reported as unchecked is inert chrome"
+        );
+        assert!(
+            !is_transient_system_bar_chrome(Platform::Android, &els[1], None),
+            "a real app button is never chrome"
+        );
+    }
+
+    #[test]
+    fn ignores_system_bar_flicker_for_elements_built_by_the_android_parser() {
+        let mut turn1 = InteractEngine::new(MockBackend::new(
+            Platform::Android,
+            android_elements_from_xml(ANDROID_XML_WITH_BARS),
+        ));
+        let snap_with_bars = turn1.state().expect("turn1 state");
+
+        let mut turn2 = InteractEngine::new(MockBackend::new(
+            Platform::Android,
+            android_elements_from_xml(ANDROID_XML_WITHOUT_BARS),
+        ));
+        turn2.restore_persisted(snap_with_bars.seq, Some(snap_with_bars));
+        let tapped = turn2
+            .tap(&Target::Ref {
+                r#ref: "e1".to_string(),
+                seq: Some(1),
+            })
+            .expect("parsed system bars disappearing must not trigger stale_ref");
+
+        assert_eq!(tapped.point, Point { x: 300, y: 560 });
+        assert_eq!(
+            turn2.backend().calls,
+            vec![Call::ReadScreen, Call::Tap(Point { x: 300, y: 560 })]
+        );
     }
 }

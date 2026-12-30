@@ -26,7 +26,9 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use lusor_drivers::adb::{validate_open_url, validate_package_name, validate_text};
+use lusor_drivers::adb::{
+    validate_android_text, validate_open_url, validate_package_name, validate_text,
+};
 use lusor_drivers::interact::{
     parse_snapshot_ref, FillDispatch, InteractBackend, InteractElement, InteractEngine, Point,
     SnapshotScreen, Target,
@@ -1747,7 +1749,11 @@ fn execute_live_type<B: InteractBackend>(
     clear: bool,
     submit: bool,
 ) -> Result<LiveActionOutcome, CliError> {
-    validate_text(text).map_err(|err| CliError::bad_request("bad_request", err.to_string()))?;
+    let validation = match engine.platform() {
+        Platform::Android => validate_android_text(text),
+        Platform::Ios => validate_text(text),
+    };
+    validation.map_err(|err| CliError::bad_request("bad_request", err.to_string()))?;
     let screen = active_screen_size(engine);
     let mut ref_tok: Option<String> = None;
     let mut ref_seq: Option<u64> = None;
@@ -4482,3 +4488,131 @@ input[type="text"] {
 </body>
 </html>
 "##;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lusor_drivers::{Frame, RawScreen};
+
+    struct LiveTestBackend {
+        platform: Platform,
+        taps: Arc<AtomicUsize>,
+        types: Arc<AtomicUsize>,
+    }
+
+    impl InteractBackend for LiveTestBackend {
+        fn platform(&self) -> Platform {
+            self.platform
+        }
+
+        fn read_screen(&mut self) -> Result<RawScreen, String> {
+            Ok(RawScreen {
+                size: Some(ScreenSize {
+                    width: 1080,
+                    height: 2400,
+                }),
+                app: Some("com.example.app".to_string()),
+                elements: vec![InteractElement {
+                    r#ref: None,
+                    frame: [100, 200, 500, 80],
+                    text: Some("Message".to_string()),
+                    desc: None,
+                    id: None,
+                    class: "EditText".to_string(),
+                    value: None,
+                    range: None,
+                    checked: None,
+                    selected: None,
+                    disabled: Some(false),
+                    focused: Some(true),
+                    clickable: true,
+                }],
+                formatted: None,
+            })
+        }
+
+        fn tap(&mut self, _point: Point) -> Result<(), String> {
+            self.taps.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn type_text(&mut self, _text: &str, _clear: bool) -> Result<(), String> {
+            self.types.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn set_value(&mut self, _frame: Frame, _value: &str) -> Result<(), String> {
+            Err("unsupported".to_string())
+        }
+
+        fn swipe(&mut self, _start: Point, _end: Point, _duration_ms: u32) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn key(&mut self, _key: Option<&str>, _key_code: Option<u32>) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn back(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn home(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn recent(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn open_app(&mut self, _app: &str, _activity: Option<&str>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn execute_live_type_refuses_tab_on_android_and_allows_on_apple() {
+        let android_taps = Arc::new(AtomicUsize::new(0));
+        let android_types = Arc::new(AtomicUsize::new(0));
+        let mut android_engine = InteractEngine::new(LiveTestBackend {
+            platform: Platform::Android,
+            taps: Arc::clone(&android_taps),
+            types: Arc::clone(&android_types),
+        });
+        android_engine.state_ref().expect("android snapshot");
+        let target = Target::Ref {
+            r#ref: "e0".to_string(),
+            seq: Some(1),
+        };
+        let err = execute_live_type(
+            &mut android_engine,
+            "hello\tworld",
+            Some(&target),
+            true,
+            false,
+        )
+        .expect_err("Android live type must refuse tab before tap/type");
+        assert!(err.message.contains("phone press tab"), "{}", err.message);
+        assert_eq!(android_taps.load(Ordering::SeqCst), 0);
+        assert_eq!(android_types.load(Ordering::SeqCst), 0);
+
+        let apple_taps = Arc::new(AtomicUsize::new(0));
+        let apple_types = Arc::new(AtomicUsize::new(0));
+        let mut apple_engine = InteractEngine::new(LiveTestBackend {
+            platform: Platform::Ios,
+            taps: Arc::clone(&apple_taps),
+            types: Arc::clone(&apple_types),
+        });
+        apple_engine.state_ref().expect("apple snapshot");
+        execute_live_type(
+            &mut apple_engine,
+            "hello\tworld",
+            Some(&target),
+            false,
+            false,
+        )
+        .expect("Apple live type must preserve tab acceptance");
+        assert_eq!(apple_taps.load(Ordering::SeqCst), 1);
+        assert_eq!(apple_types.load(Ordering::SeqCst), 1);
+    }
+}
