@@ -423,6 +423,7 @@ fn is_ios_opaque_overlay_class(class: &str) -> bool {
         || short.eq_ignore_ascii_case("TabBar")
         || short.eq_ignore_ascii_case("Alert")
         || short.eq_ignore_ascii_case("Sheet")
+        || short.eq_ignore_ascii_case("Keyboard")
         || short.eq_ignore_ascii_case("UIToolbar")
         || short.eq_ignore_ascii_case("UINavigationBar")
         || short.eq_ignore_ascii_case("UITabBar")
@@ -4531,6 +4532,46 @@ mod tests {
         );
         assert_eq!(occluded_by_later_element(&elements, screen, 0), Some(2));
         assert_eq!(occluded_by_later_element(&elements, screen, 1), None);
+    }
+
+    #[test]
+    fn ios_keyboard_overlay_flags_earlier_element_as_occluded() {
+        let screen = Some((393.0, 852.0));
+        for keyboard_class in ["XCUIElementTypeKeyboard", "Keyboard"] {
+            let elements = vec![
+                sample_el(
+                    "Continue",
+                    None,
+                    None,
+                    "XCUIElementTypeButton",
+                    [20, 620, 353, 50],
+                ),
+                sample_el(
+                    "Header",
+                    None,
+                    None,
+                    "XCUIElementTypeButton",
+                    [20, 120, 353, 44],
+                ),
+                sample_el("", None, None, keyboard_class, [0, 560, 393, 292]),
+            ];
+
+            assert_eq!(
+                compute_occluders(&elements, screen),
+                vec![Some(2), None, None],
+                "class={keyboard_class}"
+            );
+            assert_eq!(
+                occluded_by_later_element(&elements, screen, 0),
+                Some(2),
+                "class={keyboard_class}"
+            );
+            assert_eq!(
+                occluded_by_later_element(&elements, screen, 1),
+                None,
+                "class={keyboard_class}"
+            );
+        }
     }
 
     #[test]

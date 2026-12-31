@@ -1675,4 +1675,50 @@ mod tests {
             "expected labeled iOS Other container not to occlude, got: {compact}"
         );
     }
+
+    #[test]
+    fn output_occluded_hints_flag_ios_app_store_rows_under_tab_bar() {
+        let b = |r: &str, frame: [i32; 4], text: &str| {
+            make_el(r, frame, Some(text), None, None, "Button", false)
+        };
+        let screen = SnapshotScreen {
+            seq: 9,
+            size: Some(ScreenSize::new(428, 926)),
+            app: Some("App Store".to_string()),
+            elements: vec![
+                b("e0", [20, 585, 388, 62], "JioHotstar"),
+                b("e1", [334, 585, 74, 62], "Open"),
+                b("e2", [20, 835, 388, 55], "AI Helpers"),
+                b("e3", [25, 847, 82, 54], "Today"),
+                b("e4", [173, 847, 82, 54], "Apps"),
+                b("e5", [321, 847, 82, 54], "Search"),
+            ],
+            formatted: None,
+        };
+
+        let compact = format_snapshot_compact(&screen, false);
+        assert!(
+            compact.contains("[e2] button \"AI Helpers\" [occluded by e4]"),
+            "unexpected compact output: {compact}"
+        );
+        assert_eq!(compact.matches("occluded by").count(), 1, "{compact}");
+
+        let md = format_snapshot_markdown(&screen, false);
+        assert!(
+            md.contains("- **[e2]** `button` AI Helpers `[occluded by e4]`"),
+            "unexpected markdown output: {md}"
+        );
+        assert_eq!(md.matches("occluded by").count(), 1, "{md}");
+
+        let json_val = snapshot_to_json(&screen, false);
+        let elems = json_val["elements"].as_array().expect("elements");
+        assert_eq!(elems[2]["occluded_by"], "e4");
+        assert_eq!(
+            elems
+                .iter()
+                .filter(|e| e.get("occluded_by").is_some())
+                .count(),
+            1
+        );
+    }
 }
