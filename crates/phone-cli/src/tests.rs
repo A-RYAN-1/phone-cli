@@ -19682,6 +19682,588 @@ mod daemon_and_android_dex_tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn daemon_map_record_routes_through_warm_daemon_and_matches_direct_chrome_v1_fingerprint() {
+        use crate::cli::MapAction;
+        use crate::map::{
+            load_map_from_path, record_live_map, validate_app_map, validate_app_map_json,
+        };
+        use lusor_drivers::interact::InteractEngine;
+
+        struct ScriptedMapWarmPhone {
+            platform: Platform,
+            screens: Vec<RawScreen>,
+            reads: Arc<AtomicUsize>,
+        }
+
+        impl InteractBackend for ScriptedMapWarmPhone {
+            fn platform(&self) -> Platform {
+                self.platform
+            }
+
+            fn read_screen(&mut self) -> Result<RawScreen, String> {
+                let idx = self.reads.fetch_add(1, Ordering::SeqCst);
+                let screen = self
+                    .screens
+                    .get(idx)
+                    .or_else(|| self.screens.last())
+                    .cloned()
+                    .ok_or_else(|| "no scripted screens".to_string())?;
+                Ok(screen)
+            }
+
+            fn tap(&mut self, _point: Point) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn type_text(&mut self, _text: &str, _clear: bool) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn swipe(
+                &mut self,
+                _start: Point,
+                _end: Point,
+                _duration_ms: u32,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn set_value(&mut self, _frame: [i32; 4], _value: &str) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn key(&mut self, _name: Option<&str>, _code: Option<u32>) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn back(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn home(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn recent(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn open_app(&mut self, _app: &str, _activity: Option<&str>) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        impl WarmDeviceBackend for ScriptedMapWarmPhone {
+            fn driver_name(&self) -> &'static str {
+                "android-dex"
+            }
+
+            fn screenshot(&mut self) -> Result<Vec<u8>, CliError> {
+                Ok(Vec::new())
+            }
+
+            fn android_dex_warm(&mut self) -> bool {
+                true
+            }
+        }
+
+        let scripted_screens = vec![
+            RawScreen {
+                size: Some(ScreenSize {
+                    width: 1080,
+                    height: 2400,
+                }),
+                app: Some("com.example.shop".to_string()),
+                elements: vec![
+                    InteractElement {
+                        r#ref: None,
+                        frame: [48, 120, 420, 88],
+                        text: Some("Home".to_string()),
+                        desc: None,
+                        id: Some("com.example.shop:id/toolbar_title".to_string()),
+                        class: "android.widget.TextView".to_string(),
+                        value: None,
+                        range: None,
+                        checked: None,
+                        selected: None,
+                        disabled: None,
+                        focused: None,
+                        clickable: false,
+                    },
+                    InteractElement {
+                        r#ref: None,
+                        frame: [0, 260, 1080, 1800],
+                        text: None,
+                        desc: None,
+                        id: Some("com.example.shop:id/feed_list".to_string()),
+                        class: "android.view.ViewGroup".to_string(),
+                        value: None,
+                        range: None,
+                        checked: None,
+                        selected: None,
+                        disabled: None,
+                        focused: None,
+                        clickable: false,
+                    },
+                    InteractElement {
+                        r#ref: None,
+                        frame: [40, 320, 960, 120],
+                        text: Some("Secret promo alice@example.com".to_string()),
+                        desc: None,
+                        id: Some("com.example.shop:id/secret_pin".to_string()),
+                        class: "android.widget.EditText".to_string(),
+                        value: None,
+                        range: None,
+                        checked: None,
+                        selected: None,
+                        disabled: None,
+                        focused: None,
+                        clickable: true,
+                    },
+                    InteractElement {
+                        r#ref: None,
+                        frame: [360, 2220, 360, 140],
+                        text: Some("Orders".to_string()),
+                        desc: None,
+                        id: Some("com.example.shop:id/tab_orders".to_string()),
+                        class: "android.view.ViewGroup".to_string(),
+                        value: None,
+                        range: None,
+                        checked: None,
+                        selected: Some(false),
+                        disabled: None,
+                        focused: None,
+                        clickable: true,
+                    },
+                ],
+                formatted: Some(
+                    "<TextView id=\"toolbar_title\" text=\"Home\" />\n\
+                     <ViewGroup id=\"feed_list\" scrollable=true />\n\
+                     [2]<EditText id=\"secret_pin\" password=true text=\"Secret promo alice@example.com\" />\n\
+                     [3]<ViewGroup id=\"tab_orders\" text=\"Orders\" />"
+                        .to_string(),
+                ),
+            },
+            RawScreen {
+                size: Some(ScreenSize {
+                    width: 1080,
+                    height: 2400,
+                }),
+                app: Some("com.example.shop".to_string()),
+                elements: vec![
+                    InteractElement {
+                        r#ref: None,
+                        frame: [48, 120, 420, 88],
+                        text: Some("Orders".to_string()),
+                        desc: None,
+                        id: Some("com.example.shop:id/toolbar_title".to_string()),
+                        class: "android.widget.TextView".to_string(),
+                        value: None,
+                        range: None,
+                        checked: None,
+                        selected: None,
+                        disabled: None,
+                        focused: None,
+                        clickable: false,
+                    },
+                    InteractElement {
+                        r#ref: None,
+                        frame: [720, 2220, 360, 140],
+                        text: Some("Profile".to_string()),
+                        desc: None,
+                        id: Some("com.example.shop:id/tab_profile".to_string()),
+                        class: "android.view.ViewGroup".to_string(),
+                        value: None,
+                        range: None,
+                        checked: None,
+                        selected: Some(false),
+                        disabled: None,
+                        focused: None,
+                        clickable: true,
+                    },
+                ],
+                formatted: Some(
+                    "<TextView id=\"toolbar_title\" text=\"Orders\" />\n\
+                     [1]<ViewGroup id=\"tab_profile\" text=\"Profile\" />"
+                        .to_string(),
+                ),
+            },
+        ];
+
+        // Reference recording directly through InteractEngine (without daemon).
+        let mut direct_engine = InteractEngine::new(ScriptedMapWarmPhone {
+            platform: Platform::Android,
+            screens: scripted_screens.clone(),
+            reads: Arc::new(AtomicUsize::new(0)),
+        });
+        let mut direct_map = record_live_map(&mut direct_engine, 2, Duration::ZERO, None, false)
+            .expect("direct record_live_map");
+        let _ = crate::map::sanitize_app_map(&mut direct_map, true);
+
+        let _env_guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = TempDir::new().expect("tempdir");
+        let leases_file = dir.path().join("leases.json");
+        let sock_path = dir.path().join("run").join("map-record.sock");
+        let out_path = dir.path().join("app-map.json");
+        let _restore = EnvRestore(vec![
+            (DAEMON_ENV, std::env::var_os(DAEMON_ENV)),
+            (LEASES_FILE_ENV, std::env::var_os(LEASES_FILE_ENV)),
+            ("ADB_BIN", std::env::var_os("ADB_BIN")),
+        ]);
+        std::env::remove_var(DAEMON_ENV);
+        std::env::set_var(LEASES_FILE_ENV, &leases_file);
+        // Point ADB_BIN at a non-existent binary so any unintended local ADB spawn fails loudly.
+        std::env::set_var("ADB_BIN", dir.path().join("missing-adb-binary"));
+
+        let reads = Arc::new(AtomicUsize::new(0));
+        let open_count = Arc::new(AtomicUsize::new(0));
+        let reads_c = Arc::clone(&reads);
+        let open_count_c = Arc::clone(&open_count);
+        let screens_c = scripted_screens;
+        let handle = spawn_in_process_daemon(DaemonServerConfig {
+            socket_path: sock_path.clone(),
+            idle_secs: 60,
+            sessions_dir: dir.path().join("sessions"),
+            opener: Some(Arc::new(move |_global: &GlobalOptions| {
+                open_count_c.fetch_add(1, Ordering::SeqCst);
+                Ok(OpenedWarmTarget {
+                    device_id: "emulator-5554".to_string(),
+                    platform: TargetPlatform::Android,
+                    endpoint_key: None,
+                    backend: BoxedWarmBackend::new(ScriptedMapWarmPhone {
+                        platform: Platform::Android,
+                        screens: screens_c.clone(),
+                        reads: Arc::clone(&reads_c),
+                    }),
+                })
+            })),
+            resolver: Some(Arc::new(|_global: &GlobalOptions| {
+                Ok((TargetPlatform::Android, "emulator-5554".to_string(), None))
+            })),
+        })
+        .expect("start warm daemon");
+
+        let global = GlobalOptions {
+            daemon_sock: Some(sock_path.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let output = dispatch_command(
+            &global,
+            &Command::Map(MapAction::Record {
+                out_path: Some(out_path.to_string_lossy().into_owned()),
+                steps: 2,
+                interval_ms: 0,
+                sanitize: true,
+            }),
+        )
+        .expect("daemon-routed map record should succeed without spawning local ADB");
+
+        assert_eq!(open_count.load(Ordering::SeqCst), 1);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        assert_eq!(output.json["screenCount"], json!(2));
+        assert_eq!(output.json["edgeCount"], json!(1));
+        assert_eq!(output.json["sanitized"], json!(true));
+
+        let raw_text = std::fs::read_to_string(&out_path).expect("read app-map.json");
+        assert!(
+            !raw_text.contains("alice@example.com"),
+            "sanitized map must redact PII"
+        );
+        let raw_json: Value = serde_json::from_str(&raw_text).expect("parse map json");
+        let report = validate_app_map_json(&raw_json, true);
+        assert!(
+            report.valid,
+            "strict validation failed: {:?}",
+            report.errors
+        );
+
+        let daemon_map = load_map_from_path(&out_path, true).expect("load daemon map");
+        assert!(validate_app_map(&daemon_map, true).valid);
+        assert_eq!(
+            daemon_map, direct_map,
+            "daemon-routed map record must produce byte-for-byte identical chrome:v1 AppMap"
+        );
+
+        handle.stop_and_join().expect("stop warm daemon");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn daemon_map_record_opt_out_and_no_daemon_fall_back_to_local_engine_and_reject_cloud_daemon() {
+        use crate::cli::MapAction;
+        let _env_guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = TempDir::new().expect("tempdir");
+        let leases_file = dir.path().join("leases.json");
+        let sock_path = dir.path().join("run").join("optout.sock");
+        let missing_adb = dir.path().join("missing-adb-binary");
+        let _restore = EnvRestore(vec![
+            (DAEMON_ENV, std::env::var_os(DAEMON_ENV)),
+            (LEASES_FILE_ENV, std::env::var_os(LEASES_FILE_ENV)),
+            ("ADB_BIN", std::env::var_os("ADB_BIN")),
+            ("PATH", std::env::var_os("PATH")),
+        ]);
+        std::env::set_var(LEASES_FILE_ENV, &leases_file);
+        std::env::set_var("ADB_BIN", &missing_adb);
+        std::env::set_var("PATH", dir.path());
+
+        // 1. `--cloud` + `--daemon` rejection parity with `maybe_route_via_daemon`.
+        let cloud_daemon = GlobalOptions {
+            cloud: true,
+            daemon: true,
+            daemon_sock: Some(sock_path.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let err = dispatch_command(
+            &cloud_daemon,
+            &Command::Map(MapAction::Record {
+                out_path: None,
+                steps: 1,
+                interval_ms: 0,
+                sanitize: false,
+            }),
+        )
+        .expect_err("--cloud + --daemon must be rejected on map record");
+        assert_eq!(err.code, "bad_request");
+        assert!(err
+            .message
+            .contains("--daemon cannot be combined with --cloud"));
+
+        // 2. `--x86sim-bin` + `--daemon` rejection parity.
+        let x86sim_daemon = GlobalOptions {
+            daemon: true,
+            daemon_sock: Some(sock_path.to_string_lossy().into_owned()),
+            x86sim_bin: Some("/tmp/fake-x86sim".to_string()),
+            ..Default::default()
+        };
+        let x86_err = dispatch_command(
+            &x86sim_daemon,
+            &Command::Map(MapAction::Record {
+                out_path: None,
+                steps: 1,
+                interval_ms: 0,
+                sanitize: false,
+            }),
+        )
+        .expect_err("--x86sim-bin + --daemon must be rejected on map record");
+        assert_eq!(x86_err.code, "forbidden_override");
+
+        // 3. When a daemon IS active, PHONE_CLI_DAEMON=0 opts out and bypasses the daemon.
+        let reads = Arc::new(AtomicUsize::new(0));
+        let reads_c = Arc::clone(&reads);
+        let handle = spawn_in_process_daemon(DaemonServerConfig {
+            socket_path: sock_path.clone(),
+            idle_secs: 60,
+            sessions_dir: dir.path().join("sessions"),
+            opener: Some(Arc::new(move |_global: &GlobalOptions| {
+                Ok(OpenedWarmTarget {
+                    device_id: "emulator-5554".to_string(),
+                    platform: TargetPlatform::Android,
+                    endpoint_key: None,
+                    backend: BoxedWarmBackend::new(FakeWarmPhone {
+                        actions: Arc::new(Mutex::new(Vec::new())),
+                        screen_reads: Arc::clone(&reads_c),
+                    }),
+                })
+            })),
+            resolver: Some(Arc::new(|_global: &GlobalOptions| {
+                Ok((TargetPlatform::Android, "emulator-5554".to_string(), None))
+            })),
+        })
+        .expect("start warm daemon");
+
+        std::env::set_var(DAEMON_ENV, "0");
+        let opt_out_global = GlobalOptions {
+            platform: Some(TargetPlatform::Android),
+            device: Some("emulator-5554".to_string()),
+            daemon_sock: Some(sock_path.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let opt_out_err = dispatch_command(
+            &opt_out_global,
+            &Command::Map(MapAction::Record {
+                out_path: None,
+                steps: 1,
+                interval_ms: 0,
+                sanitize: false,
+            }),
+        )
+        .expect_err(
+            "PHONE_CLI_DAEMON=0 must fall back to local engine (which fails with missing ADB)",
+        );
+        assert_ne!(opt_out_err.code, "daemon_unavailable");
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            0,
+            "daemon must not be called when PHONE_CLI_DAEMON=0"
+        );
+
+        handle.stop_and_join().expect("stop warm daemon");
+
+        // 4. With no daemon running and no --daemon flag, map record falls back cleanly to local engine.
+        std::env::remove_var(DAEMON_ENV);
+        let no_daemon_global = GlobalOptions {
+            platform: Some(TargetPlatform::Android),
+            device: Some("emulator-5554".to_string()),
+            daemon_sock: Some(sock_path.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let fallback_err = dispatch_command(
+            &no_daemon_global,
+            &Command::Map(MapAction::Record {
+                out_path: None,
+                steps: 1,
+                interval_ms: 0,
+                sanitize: false,
+            }),
+        )
+        .expect_err("no active daemon must fall back to local engine without daemon error");
+        assert_ne!(fallback_err.code, "daemon_unavailable");
+        assert_ne!(fallback_err.code, "daemon_start_failed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn daemon_map_record_falls_back_cleanly_against_older_daemon_without_include_raw_screen() {
+        use crate::cli::MapAction;
+        use crate::map::{load_map_from_path, validate_app_map};
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let _env_guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = TempDir::new().expect("tempdir");
+        let run_dir = dir.path().join("run");
+        std::fs::create_dir_all(&run_dir).expect("mkdir run");
+        let sock_path = run_dir.join("legacy.sock");
+        let out_path = dir.path().join("legacy-map.json");
+        let _restore = EnvRestore(vec![(DAEMON_ENV, std::env::var_os(DAEMON_ENV))]);
+        std::env::remove_var(DAEMON_ENV);
+
+        let listener = UnixListener::bind(&sock_path).expect("bind legacy mock socket");
+        let sock_for_status = sock_path.to_string_lossy().into_owned();
+        let saw_rejected_raw_field = Arc::new(AtomicBool::new(false));
+        let saw_rejected_c = Arc::clone(&saw_rejected_raw_field);
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let req: Value = serde_json::from_str(&line).expect("parse req");
+                let op = req["command"]["op"].as_str().unwrap_or("");
+                let reply = match op {
+                    "status" => json!({
+                        "ok": true,
+                        "exitCode": 0,
+                        "status": {
+                            "running": true,
+                            "pid": std::process::id(),
+                            "socket": sock_for_status,
+                            "transport": "unix",
+                            "uptimeMs": 10,
+                            "idleSecs": 60,
+                            "requestsServed": 1,
+                            "activeSessions": [{
+                                "sessionKey": "local-ios-sim-1",
+                                "device": "sim-1",
+                                "platform": "ios",
+                                "driver": "wda",
+                                "seq": 1,
+                                "hasCachedSnapshot": true,
+                                "cachedElementCount": 1,
+                                "androidDexWarm": false,
+                                "lastUsedMsAgo": 1
+                            }]
+                        }
+                    }),
+                    "snapshot" if req["command"].get("include_raw_screen").is_some() => {
+                        saw_rejected_c.store(true, Ordering::SeqCst);
+                        json!({
+                            "ok": false,
+                            "exitCode": 2,
+                            "error": {
+                                "exitCode": 2,
+                                "code": "bad_request",
+                                "message": "invalid daemon request schema: unknown field `include_raw_screen`, expected one of `interactive`, `include_screenshot`, `read`, `include_som`"
+                            }
+                        })
+                    }
+                    "snapshot" => json!({
+                        "ok": true,
+                        "exitCode": 0,
+                        "seq": 1,
+                        "text": "ok",
+                        "json": {
+                            "seq": 1,
+                            "app": "com.example.iosapp",
+                            "screen": { "width": 390, "height": 844 },
+                            "elements": [
+                                {
+                                    "ref": "e0",
+                                    "role": "text",
+                                    "class": "XCUIElementTypeStaticText",
+                                    "frame": [20, 60, 200, 32],
+                                    "text": "Settings"
+                                },
+                                {
+                                    "ref": "e1",
+                                    "role": "button",
+                                    "class": "XCUIElementTypeButton",
+                                    "frame": [20, 760, 120, 44],
+                                    "text": "Save"
+                                }
+                            ]
+                        }
+                    }),
+                    _ => break,
+                };
+                let mut writer = stream;
+                let _ = writeln!(writer, "{reply}");
+                let _ = writer.flush();
+            }
+        });
+
+        let global = GlobalOptions {
+            daemon_sock: Some(sock_path.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let out = dispatch_command(
+            &global,
+            &Command::Map(MapAction::Record {
+                out_path: Some(out_path.to_string_lossy().into_owned()),
+                steps: 1,
+                interval_ms: 0,
+                sanitize: true,
+            }),
+        )
+        .expect("legacy daemon fallback should succeed");
+
+        assert!(
+            saw_rejected_raw_field.load(Ordering::SeqCst),
+            "client should attempt include_raw_screen first and fall back on unknown field"
+        );
+        assert_eq!(out.json["screenCount"], json!(1));
+        let map = load_map_from_path(&out_path, true).expect("load legacy fallback map");
+        assert!(validate_app_map(&map, true).valid);
+        assert_eq!(map.platform, "ios");
+        assert_eq!(map.app.as_deref(), Some("com.example.iosapp"));
+
+        // Wake the mock server loop to exit cleanly.
+        let _ = crate::daemon::send_raw_daemon_line(&sock_path, r#"{"command":{"op":"shutdown"}}"#);
+        server.join().expect("legacy mock server exited");
+    }
+
     #[test]
     fn cli_parses_android_pair_and_serverless_transport_overrides_without_echoing_code() {
         let secret_code = "654321";
@@ -28299,5 +28881,31 @@ fn mcp_screenshot_root_fd_confinement_survives_rename_symlink_swap_and_cleanup()
     assert_eq!(
         std::fs::read(&outside_decoy).expect("outside decoy untouched"),
         b"DECOY_KEEP"
+    );
+}
+
+#[test]
+fn doctor_ios_runs_within_1mib_thread_stack() {
+    let _lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _env = ScopedEnvGuard::set(&[
+        ("PHONE_IOS_DRIVER_BIN", String::new()),
+        ("PHONE_CLI_IOS_HOST", String::new()),
+    ]);
+
+    let out = thread::Builder::new()
+        .name("phone-doctor-ios-1mib".into())
+        .stack_size(1024 * 1024)
+        .spawn(|| crate::doctor::run_doctor(&GlobalOptions::default(), DoctorTarget::Ios))
+        .expect("spawn 1 MiB stack thread")
+        .join()
+        .expect("run_doctor(DoctorTarget::Ios) must not overflow a 1 MiB thread stack")
+        .expect("run_doctor(DoctorTarget::Ios) returns a diagnostic report");
+
+    let checks = out.json["checks"].as_array().expect("doctor checks array");
+    assert!(
+        checks.iter().any(|c| c["id"] == json!("ios.native")),
+        "expected ios.native check in doctor output: {checks:?}"
     );
 }

@@ -788,7 +788,7 @@ impl fmt::Debug for InProcessIosNativeDriver {
 impl Drop for InProcessIosNativeDriver {
     fn drop(&mut self) {
         if let Some(active) = self.session.take() {
-            self.rt.block_on(active.close_all());
+            self.rt.block_on(Box::pin(active.close_all()));
         }
     }
 }
@@ -836,7 +836,11 @@ impl InProcessIosNativeDriver {
     ) -> Result<(), String> {
         let session = ensure_native_session(&self.rt, &mut self.session, device, ios_host)?;
         self.rt
-            .block_on(session.long_press(f64::from(point.x), f64::from(point.y), duration_ms))
+            .block_on(Box::pin(session.long_press(
+                f64::from(point.x),
+                f64::from(point.y),
+                duration_ms,
+            )))
             .map_err(|e| e.to_string())
     }
 
@@ -852,7 +856,7 @@ impl InProcessIosNativeDriver {
     ) -> Result<Vec<lusor_ios_native::InstalledApp>, String> {
         let session = ensure_native_session(&self.rt, &mut self.session, device, ios_host)?;
         self.rt
-            .block_on(session.list_installed_apps())
+            .block_on(Box::pin(session.list_installed_apps()))
             .map_err(|e| e.to_string())
     }
 
@@ -869,7 +873,7 @@ impl InProcessIosNativeDriver {
     ) -> Result<bool, String> {
         let session = ensure_native_session(&self.rt, &mut self.session, device, ios_host)?;
         self.rt
-            .block_on(session.is_app_installed(bundle_id))
+            .block_on(Box::pin(session.is_app_installed(bundle_id)))
             .map_err(|e| e.to_string())
     }
 
@@ -886,7 +890,7 @@ impl InProcessIosNativeDriver {
     ) -> Result<(), String> {
         let session = ensure_native_session(&self.rt, &mut self.session, device, ios_host)?;
         self.rt
-            .block_on(session.uninstall_app(bundle_id))
+            .block_on(Box::pin(session.uninstall_app(bundle_id)))
             .map_err(|e| e.to_string())
     }
 
@@ -917,7 +921,7 @@ impl InProcessIosNativeDriver {
         let udid = active.session.phone.udid.clone();
         let client = self
             .rt
-            .block_on(ensure_webinspector_client(active))?
+            .block_on(Box::pin(ensure_webinspector_client(active)))?
             .clone();
         Ok(Arc::new(LiveWebInspectorTransport::new(
             self.rt.handle().clone(),
@@ -942,7 +946,7 @@ impl InProcessIosNativeDriver {
     where
         F: Fn() -> Result<String, lusor_ios_native::Error> + Send + Sync + 'static,
     {
-        self.rt.block_on(lusor_ios_native::pair_remote(
+        self.rt.block_on(Box::pin(lusor_ios_native::pair_remote(
             endpoint,
             expected_udid,
             store,
@@ -951,7 +955,7 @@ impl InProcessIosNativeDriver {
                 let res = on_pin_prompt();
                 async move { res }
             },
-        ))
+        )))
     }
 
     /// Runs explicit user-approved USB-seeded `RemotePairing` setup.
@@ -970,16 +974,17 @@ impl InProcessIosNativeDriver {
     where
         F: Fn() -> Result<String, lusor_ios_native::Error> + Send + Sync + 'static,
     {
-        self.rt.block_on(lusor_ios_native::seed_remote_pairing_usb(
-            udid,
-            host_hint,
-            store,
-            on_wait_user,
-            move || {
-                let res = on_pin_prompt();
-                async move { res }
-            },
-        ))
+        self.rt
+            .block_on(Box::pin(lusor_ios_native::seed_remote_pairing_usb(
+                udid,
+                host_hint,
+                store,
+                on_wait_user,
+                move || {
+                    let res = on_pin_prompt();
+                    async move { res }
+                },
+            )))
     }
 
     /// Probes readiness of an explicitly targeted `RemotePairing` iOS host without auto-pairing.
@@ -990,8 +995,9 @@ impl InProcessIosNativeDriver {
         udid: Option<&str>,
         store: &RemotePairingStore,
     ) -> RemoteDoctorReport {
-        self.rt
-            .block_on(lusor_ios_native::doctor_remote(endpoint, udid, store))
+        self.rt.block_on(Box::pin(lusor_ios_native::doctor_remote(
+            endpoint, udid, store,
+        )))
     }
 }
 
@@ -1356,7 +1362,7 @@ fn maybe_auto_enable_ios_wifi(rt: &tokio::runtime::Runtime, udid: &str) {
     if registry.is_wifi_enabled(udid) {
         return;
     }
-    if let Ok(report) = rt.block_on(lusor_ios_native::enable_wifi_connections(udid)) {
+    if let Ok(report) = rt.block_on(Box::pin(lusor_ios_native::enable_wifi_connections(udid))) {
         if report.wifi_connections {
             record_wifi_enabled_best_effort(&report.udid);
         }
@@ -1376,7 +1382,7 @@ pub(crate) fn auto_enable_ios_wifi_best_effort(udid: &str) {
     else {
         return;
     };
-    if let Ok(report) = rt.block_on(lusor_ios_native::enable_wifi_connections(udid)) {
+    if let Ok(report) = rt.block_on(Box::pin(lusor_ios_native::enable_wifi_connections(udid))) {
         if report.wifi_connections {
             record_wifi_enabled_best_effort(&report.udid);
         }
@@ -1407,7 +1413,7 @@ fn ensure_active_session<'a>(
 
     if !reuse {
         if let Some(old) = slot.take() {
-            rt.block_on(old.close_all());
+            rt.block_on(Box::pin(old.close_all()));
         }
         let mut opts = ConnectOptions::system();
         if let Some(host) = ios_host {
@@ -1424,7 +1430,7 @@ fn ensure_active_session<'a>(
             opts.udid = device.map(ToString::to_string);
         }
         let session = rt
-            .block_on(lusor_ios_native::connect(opts))
+            .block_on(Box::pin(lusor_ios_native::connect(opts)))
             .map_err(|e| e.to_string())?;
         if ios_host.is_none() {
             maybe_auto_enable_ios_wifi(rt, &session.phone.udid);
@@ -1459,7 +1465,7 @@ impl InProcessIosNativeDriver {
     pub fn list_devices_fast(&self) -> Result<Vec<IosDeviceInfo>, String> {
         let entries = self
             .rt
-            .block_on(lusor_ios_native::list_devices())
+            .block_on(Box::pin(lusor_ios_native::list_devices()))
             .map_err(|e| e.to_string())?;
         Ok(ios_devices_from_entries(&entries))
     }
@@ -1472,7 +1478,7 @@ impl InProcessIosNativeDriver {
     /// lockdown fails.
     pub fn enable_wifi(&self, udid: &str) -> Result<WifiEnableReport, lusor_ios_native::Error> {
         self.rt
-            .block_on(lusor_ios_native::enable_wifi_connections(udid))
+            .block_on(Box::pin(lusor_ios_native::enable_wifi_connections(udid)))
     }
 
     fn snapshot_on(
@@ -1483,7 +1489,7 @@ impl InProcessIosNativeDriver {
         let session = ensure_native_session(&self.rt, &mut self.session, device, ios_host)?;
         let raw = self
             .rt
-            .block_on(session.snapshot(false, None))
+            .block_on(Box::pin(session.snapshot(false, None)))
             .map_err(|e| e.to_string())?;
         let (w, h) = session.active_screen_points();
         let fallback_size = points_to_screen_size(w, h);
@@ -1505,7 +1511,9 @@ impl InProcessIosNativeDriver {
     ) -> Result<(), String> {
         let session = ensure_native_session(&self.rt, &mut self.session, device, ios_host)?;
         self.rt
-            .block_on(session.tap(f64::from(point.x), f64::from(point.y)))
+            .block_on(Box::pin(
+                session.tap(f64::from(point.x), f64::from(point.y)),
+            ))
             .map_err(|e| e.to_string())
     }
 
@@ -1518,7 +1526,7 @@ impl InProcessIosNativeDriver {
     ) -> Result<(), String> {
         let session = ensure_native_session(&self.rt, &mut self.session, device, ios_host)?;
         self.rt
-            .block_on(session.type_text(text, clear, None))
+            .block_on(Box::pin(session.type_text(text, clear, None)))
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
@@ -1537,13 +1545,13 @@ impl InProcessIosNativeDriver {
             ..SwipeOpts::default()
         };
         self.rt
-            .block_on(session.swipe(
+            .block_on(Box::pin(session.swipe(
                 f64::from(start.x),
                 f64::from(start.y),
                 f64::from(end.x),
                 f64::from(end.y),
                 opts,
-            ))
+            )))
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
@@ -1570,13 +1578,13 @@ impl InProcessIosNativeDriver {
         };
         let hold = self
             .rt
-            .block_on(session.swipe(
+            .block_on(Box::pin(session.swipe(
                 f64::from(start.x),
                 f64::from(start.y),
                 f64::from(end.x),
                 f64::from(end.y),
                 swipe_opts,
-            ))
+            )))
             .map_err(|e| e.to_string())?;
         Ok(Some(lusor_drivers::humanize::SwipeCatchOutcome {
             start,
@@ -1605,11 +1613,11 @@ impl InProcessIosNativeDriver {
         match action {
             IosPressAction::Button(button) => self
                 .rt
-                .block_on(session.press_button(button))
+                .block_on(Box::pin(session.press_button(button)))
                 .map_err(|e| e.to_string()),
             IosPressAction::Key(name) => self
                 .rt
-                .block_on(session.press_key(name))
+                .block_on(Box::pin(session.press_key(name)))
                 .map(|_| ())
                 .map_err(|e| e.to_string()),
         }
@@ -1624,10 +1632,10 @@ impl InProcessIosNativeDriver {
         let resolved = resolve_ios_app_target(app_or_url);
         let active = ensure_active_session(&self.rt, &mut self.session, device, ios_host)?;
         if is_url_target(&resolved) {
-            return self.rt.block_on(open_ios_url(active, &resolved));
+            return self.rt.block_on(Box::pin(open_ios_url(active, &resolved)));
         }
         self.rt
-            .block_on(active.session.open_app(&resolved))
+            .block_on(Box::pin(active.session.open_app(&resolved)))
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
@@ -1639,7 +1647,7 @@ impl InProcessIosNativeDriver {
     ) -> Result<Vec<u8>, String> {
         let session = ensure_native_session(&self.rt, &mut self.session, device, ios_host)?;
         self.rt
-            .block_on(session.screenshot())
+            .block_on(Box::pin(session.screenshot()))
             .map_err(|e| e.to_string())
     }
 
@@ -1651,7 +1659,7 @@ impl InProcessIosNativeDriver {
     ) -> Result<Value, String> {
         let active = ensure_active_session(&self.rt, &mut self.session, device, ios_host)?;
         self.rt
-            .block_on(run_native_webinspector_cdp(active, request))
+            .block_on(Box::pin(run_native_webinspector_cdp(active, request)))
     }
 }
 
@@ -1659,7 +1667,7 @@ impl IosNativeBackend for InProcessIosNativeDriver {
     fn list_devices(&self) -> Result<Vec<IosDeviceInfo>, String> {
         let summaries = self
             .rt
-            .block_on(lusor_ios_native::list_device_summaries())
+            .block_on(Box::pin(lusor_ios_native::list_device_summaries()))
             .map_err(|e| e.to_string())?;
         Ok(summaries.iter().map(ios_device_from_summary).collect())
     }
@@ -1669,7 +1677,7 @@ impl IosNativeBackend for InProcessIosNativeDriver {
     }
 
     fn doctor_for(&self, device: Option<&str>) -> IosDoctorStatus {
-        let report = self.rt.block_on(lusor_ios_native::doctor(device));
+        let report = self.rt.block_on(Box::pin(lusor_ios_native::doctor(device)));
         ios_doctor_from_report(&report)
     }
 

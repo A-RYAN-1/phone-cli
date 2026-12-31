@@ -4,7 +4,9 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal as _, Write as _};
 
-use lusor_drivers::interact::{compute_occluders, InteractElement, SnapshotScreen, StaleRefError};
+use lusor_drivers::interact::{
+    compute_occluders, is_ios_element_class, InteractElement, SnapshotScreen, StaleRefError,
+};
 use lusor_format::trim_js_whitespace;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -492,7 +494,11 @@ pub(crate) fn parse_formatted_interactivity(screen: &SnapshotScreen) -> Option<V
             flags.push(false);
         } else if let Some(rest) = trimmed.strip_prefix('[') {
             let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-            if digits > 0 && rest[digits..].starts_with("]<") {
+            if digits > 0
+                && rest
+                    .get(digits..)
+                    .is_some_and(|tail| tail.starts_with("]<"))
+            {
                 flags.push(true);
             } else {
                 return None;
@@ -562,18 +568,45 @@ pub fn short_role(class: &str) -> &'static str {
     }
 }
 
+fn is_macos_ax_class(class: &str) -> bool {
+    class.starts_with("AX") && class.as_bytes().get(2).is_some_and(u8::is_ascii_uppercase)
+}
+
 fn is_android_snapshot(screen: &SnapshotScreen) -> bool {
-    screen.elements.iter().any(|el| {
+    if screen.elements.iter().any(|el| {
         el.class.starts_with("android.")
             || el.class.starts_with("androidx.")
             || el.class.starts_with("com.android.")
             || el.class.starts_with("com.google.android.")
-            || el.id.as_deref().is_some_and(|id| id.contains(":id/"))
-    })
+    }) {
+        return true;
+    }
+    if screen
+        .elements
+        .iter()
+        .any(|el| is_ios_element_class(&el.class) || is_macos_ax_class(&el.class))
+    {
+        return false;
+    }
+    screen
+        .elements
+        .iter()
+        .any(|el| el.id.as_deref().is_some_and(|id| id.contains(":id/")))
+}
+
+fn is_ios_snapshot(screen: &SnapshotScreen) -> bool {
+    !screen
+        .elements
+        .iter()
+        .any(|el| is_macos_ax_class(&el.class))
+        && screen
+            .elements
+            .iter()
+            .any(|el| is_ios_element_class(&el.class))
 }
 
 fn snapshot_occluders(screen: &SnapshotScreen) -> Vec<Option<usize>> {
-    if !is_android_snapshot(screen) {
+    if !is_android_snapshot(screen) && !is_ios_snapshot(screen) {
         return Vec::new();
     }
     let screen_size = screen
@@ -1244,7 +1277,7 @@ mod tests {
     }
 
     #[test]
-    fn output_occluded_hints_leave_non_occluded_and_ios_snapshots_unchanged() {
+    fn output_occluded_hints_leave_non_occluded_and_macos_snapshots_unchanged() {
         let android_clean = SnapshotScreen {
             seq: 2,
             size: Some(ScreenSize::new(1080, 2400)),
@@ -1281,38 +1314,365 @@ mod tests {
             assert!(el.get("occluded_by").is_none());
         }
 
-        let ios_screen = SnapshotScreen {
+        let ios_clean = SnapshotScreen {
             seq: 3,
-            size: Some(ScreenSize::new(390, 844)),
+            size: Some(ScreenSize::new(393, 852)),
             app: Some("com.apple.Preferences".to_string()),
             elements: vec![
                 make_el(
                     "e0",
-                    [0, 700, 390, 60],
-                    Some("Chapters"),
+                    [16, 120, 361, 44],
+                    Some("Wi-Fi"),
                     None,
                     None,
-                    "XCUIElementTypeButton",
-                    true,
+                    "XCUIElementTypeCell",
+                    false,
                 ),
                 make_el(
                     "e1",
-                    [20, 680, 350, 70],
-                    Some("Summarize"),
+                    [16, 164, 361, 44],
+                    Some("Bluetooth"),
                     None,
                     None,
-                    "XCUIElementTypeButton",
-                    true,
+                    "XCUIElementTypeCell",
+                    false,
+                ),
+            ],
+            formatted: None,
+        };
+        assert!(!format_snapshot_compact(&ios_clean, false).contains("occluded by"));
+        assert!(!format_snapshot_markdown(&ios_clean, false).contains("occluded by"));
+        let ios_clean_json = snapshot_to_json(&ios_clean, false);
+        for el in ios_clean_json["elements"].as_array().expect("elements") {
+            assert!(el.get("occluded_by").is_none());
+        }
+
+        let macos_screen = SnapshotScreen {
+            seq: 4,
+            size: Some(ScreenSize::new(1440, 900)),
+            app: Some("com.apple.Safari".to_string()),
+            elements: vec![
+                make_el(
+                    "e0",
+                    [100, 100, 200, 40],
+                    Some("Back"),
+                    None,
+                    None,
+                    "AXButton",
+                    false,
+                ),
+                make_el(
+                    "e1",
+                    [80, 90, 240, 60],
+                    Some("Toolbar"),
+                    None,
+                    None,
+                    "AXToolbar",
+                    false,
+                ),
+            ],
+            formatted: None,
+        };
+        assert!(!format_snapshot_compact(&macos_screen, false).contains("occluded by"));
+        assert!(!format_snapshot_markdown(&macos_screen, false).contains("occluded by"));
+        let macos_json = snapshot_to_json(&macos_screen, false);
+        for el in macos_json["elements"].as_array().expect("elements") {
+            assert!(el.get("occluded_by").is_none());
+        }
+    }
+
+    #[test]
+    fn output_formats_ios_calendar_toolbar_occluded_hints() {
+        let calendar_screen = SnapshotScreen {
+            seq: 5,
+            size: Some(ScreenSize::new(393, 852)),
+            app: Some("com.apple.mobilecal".to_string()),
+            elements: vec![
+                make_el(
+                    "e0",
+                    [0, 96, 393, 756],
+                    None,
+                    None,
+                    None,
+                    "ScrollView",
+                    false,
+                ),
+                make_el(
+                    "e1",
+                    [56, 740, 320, 90],
+                    Some("Team Sync"),
+                    None,
+                    None,
+                    "Button",
+                    false,
+                ),
+                make_el(
+                    "e2",
+                    [56, 680, 320, 100],
+                    Some("Lunch"),
+                    None,
+                    None,
+                    "Button",
+                    false,
+                ),
+                make_el("e3", [0, 761, 393, 83], None, None, None, "Toolbar", false),
+                make_el(
+                    "e4",
+                    [16, 769, 60, 44],
+                    Some("Today"),
+                    None,
+                    None,
+                    "Button",
+                    false,
+                ),
+                make_el(
+                    "e5",
+                    [150, 769, 90, 44],
+                    Some("Calendars"),
+                    None,
+                    None,
+                    "Button",
+                    false,
                 ),
             ],
             formatted: None,
         };
 
-        assert!(!format_snapshot_compact(&ios_screen, false).contains("occluded by"));
-        assert!(!format_snapshot_markdown(&ios_screen, false).contains("occluded by"));
-        let ios_json = snapshot_to_json(&ios_screen, false);
-        for el in ios_json["elements"].as_array().expect("elements") {
-            assert!(el.get("occluded_by").is_none());
+        let compact = format_snapshot_compact(&calendar_screen, false);
+        assert!(
+            compact.contains("[e1] button \"Team Sync\" [occluded by e3]"),
+            "expected covered calendar event to cite Toolbar e3: {compact}"
+        );
+        assert!(
+            !compact
+                .lines()
+                .any(|l| l.starts_with("[e2]") && l.contains("occluded by")),
+            "partially overlapped event with uncovered center must not be flagged: {compact}"
+        );
+        assert!(
+            !compact
+                .lines()
+                .any(|l| l.starts_with("[e3]") && l.contains("occluded by")),
+            "Toolbar must not be flagged as occluded by its own children: {compact}"
+        );
+
+        let compact_i = format_snapshot_compact(&calendar_screen, true);
+        assert!(
+            compact_i.contains("[e1] button \"Team Sync\" [occluded by e3]"),
+            "interactive compact must retain iOS Toolbar occlusion hint: {compact_i}"
+        );
+
+        let md = format_snapshot_markdown(&calendar_screen, false);
+        assert!(
+            md.contains("- **[e1]** `button` Team Sync `[occluded by e3]`"),
+            "unexpected iOS markdown output: {md}"
+        );
+
+        let json_val = snapshot_to_json(&calendar_screen, false);
+        let elems = json_val["elements"].as_array().expect("elements array");
+        assert_eq!(elems[1]["ref"], "e1");
+        assert_eq!(elems[1]["occluded_by"], "e3");
+        assert_eq!(elems[2]["ref"], "e2");
+        assert!(elems[2].get("occluded_by").is_none());
+        assert_eq!(elems[3]["ref"], "e3");
+        assert!(elems[3].get("occluded_by").is_none());
+    }
+
+    #[test]
+    fn output_formats_ios_sheet_occluded_hints() {
+        let sheet_screen = SnapshotScreen {
+            seq: 6,
+            size: Some(ScreenSize::new(393, 852)),
+            app: Some("com.apple.Preferences".to_string()),
+            elements: vec![
+                make_el(
+                    "e0",
+                    [16, 520, 361, 44],
+                    Some("Background Button"),
+                    None,
+                    None,
+                    "XCUIElementTypeButton",
+                    false,
+                ),
+                make_el(
+                    "e1",
+                    [0, 460, 393, 392],
+                    None,
+                    None,
+                    None,
+                    "XCUIElementTypeSheet",
+                    false,
+                ),
+            ],
+            formatted: None,
+        };
+        assert!(format_snapshot_compact(&sheet_screen, false)
+            .contains("[e0] button \"Background Button\" [occluded by e1]"));
+        assert!(format_snapshot_markdown(&sheet_screen, false)
+            .contains("- **[e0]** `button` Background Button `[occluded by e1]`"));
+        let sheet_json = snapshot_to_json(&sheet_screen, false);
+        assert_eq!(sheet_json["elements"][0]["occluded_by"], "e1");
+        assert!(sheet_json["elements"][1].get("occluded_by").is_none());
+    }
+
+    #[test]
+    fn output_ios_occluded_hints_skip_transparent_containers() {
+        let screen = SnapshotScreen {
+            seq: 7,
+            size: Some(ScreenSize::new(393, 852)),
+            app: Some("com.apple.mobilecal".to_string()),
+            elements: vec![
+                make_el(
+                    "e0",
+                    [56, 300, 280, 48],
+                    Some("Event"),
+                    None,
+                    None,
+                    "Button",
+                    false,
+                ),
+                make_el(
+                    "e1",
+                    [0, 250, 393, 180],
+                    Some("Overlay"),
+                    None,
+                    Some("container"),
+                    "Other",
+                    false,
+                ),
+                make_el(
+                    "e2",
+                    [0, 250, 393, 180],
+                    Some("Group"),
+                    None,
+                    None,
+                    "Group",
+                    false,
+                ),
+                make_el(
+                    "e3",
+                    [0, 250, 393, 180],
+                    Some("List"),
+                    None,
+                    None,
+                    "Table",
+                    false,
+                ),
+                make_el(
+                    "e4",
+                    [0, 250, 393, 180],
+                    Some("Grid"),
+                    None,
+                    None,
+                    "CollectionView",
+                    false,
+                ),
+                make_el(
+                    "e5",
+                    [0, 250, 393, 180],
+                    Some("Caption"),
+                    None,
+                    None,
+                    "StaticText",
+                    false,
+                ),
+                make_el(
+                    "e6",
+                    [0, 250, 393, 180],
+                    Some("Banner"),
+                    None,
+                    None,
+                    "Image",
+                    false,
+                ),
+                make_el(
+                    "e7",
+                    [0, 250, 393, 180],
+                    None,
+                    Some("Page 1 of 3"),
+                    None,
+                    "PageIndicator",
+                    false,
+                ),
+                make_el(
+                    "e8",
+                    [0, 250, 393, 180],
+                    Some("9:41"),
+                    None,
+                    None,
+                    "StatusBar",
+                    false,
+                ),
+            ],
+            formatted: None,
+        };
+
+        assert!(!format_snapshot_compact(&screen, false).contains("occluded by"));
+        assert!(!format_snapshot_markdown(&screen, false).contains("occluded by"));
+        let json_val = snapshot_to_json(&screen, false);
+        for el in json_val["elements"].as_array().expect("elements") {
+            assert!(
+                el.get("occluded_by").is_none(),
+                "unexpected iOS container occlusion hint on {el}"
+            );
         }
+    }
+
+    #[test]
+    fn output_ios_snapshot_with_android_style_id_keeps_ios_occlusion_rules() {
+        let screen = SnapshotScreen {
+            seq: 8,
+            size: Some(ScreenSize::new(393, 852)),
+            app: Some("com.example.calendar".to_string()),
+            elements: vec![
+                make_el(
+                    "e0",
+                    [40, 740, 313, 60],
+                    Some("Event Card"),
+                    None,
+                    Some("com.example.calendar:id/event_card"),
+                    "XCUIElementTypeButton",
+                    false,
+                ),
+                make_el(
+                    "e1",
+                    [40, 300, 313, 60],
+                    Some("Floating Card"),
+                    None,
+                    Some("com.example.calendar:id/floating_card"),
+                    "XCUIElementTypeButton",
+                    false,
+                ),
+                make_el(
+                    "e2",
+                    [0, 750, 393, 102],
+                    None,
+                    None,
+                    None,
+                    "XCUIElementTypeToolbar",
+                    false,
+                ),
+                make_el(
+                    "e3",
+                    [0, 250, 393, 180],
+                    Some("Wrapper"),
+                    Some("Container"),
+                    Some("com.example.calendar:id/overlay_wrapper"),
+                    "Other",
+                    false,
+                ),
+            ],
+            formatted: None,
+        };
+
+        let compact = format_snapshot_compact(&screen, false);
+        assert!(
+            compact.contains("[e0] button \"Event Card\" [occluded by e2]"),
+            "expected unlabeled iOS toolbar hint, got: {compact}"
+        );
+        assert!(
+            !compact.contains("[e1] button \"Floating Card\" [occluded by"),
+            "expected labeled iOS Other container not to occlude, got: {compact}"
+        );
     }
 }

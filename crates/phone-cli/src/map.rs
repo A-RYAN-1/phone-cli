@@ -18,8 +18,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::backend::{map_interact_error, resolve_app_target, with_local_engine};
-use crate::cli::{GlobalOptions, MapAction, MapInput, MapShowFormat, OutputFormat};
+use crate::cli::{GlobalOptions, MapAction, MapInput, MapShowFormat, OutputFormat, TargetPlatform};
 use crate::cloud::with_cloud_engine;
+use crate::daemon::{resolve_active_daemon_socket, DaemonSnapshotClient};
 use crate::output::{
     is_snapshot_element_interactive, parse_formatted_interactivity, CliError, CommandOutput,
     EXIT_RUNTIME,
@@ -3183,6 +3184,23 @@ fn run_map_record(
     interval_ms: u64,
     sanitize: bool,
 ) -> Result<CommandOutput, CliError> {
+    if let Some(sock_path) = resolve_active_daemon_socket(global)? {
+        let mut client = DaemonSnapshotClient::new(sock_path, global)?;
+        let initial_platform = match global.platform {
+            Some(TargetPlatform::Ios | TargetPlatform::MacOs) => Platform::Ios,
+            _ => Platform::Android,
+        };
+        let map = record_live_map_with_source(
+            initial_platform,
+            steps,
+            Duration::from_millis(interval_ms),
+            out_path.map(Path::new),
+            sanitize,
+            || client.capture_snapshot(),
+        )?;
+        return finalize_map_record_output(map, global, out_path, steps, interval_ms, sanitize);
+    }
+
     if global.cloud {
         return with_cloud_engine(global, |engine, _| {
             execute_map_record(engine, global, out_path, steps, interval_ms, sanitize)
@@ -3202,13 +3220,24 @@ fn execute_map_record<B: InteractBackend>(
     interval_ms: u64,
     sanitize: bool,
 ) -> Result<CommandOutput, CliError> {
-    let mut map = record_live_map(
+    let map = record_live_map(
         engine,
         steps,
         Duration::from_millis(interval_ms),
         out_path.map(Path::new),
         sanitize,
     )?;
+    finalize_map_record_output(map, global, out_path, steps, interval_ms, sanitize)
+}
+
+fn finalize_map_record_output(
+    mut map: AppMap,
+    global: &GlobalOptions,
+    out_path: Option<&str>,
+    steps: usize,
+    interval_ms: u64,
+    sanitize: bool,
+) -> Result<CommandOutput, CliError> {
     let sanitize_stats = if sanitize {
         Some(sanitize_app_map(&mut map, true))
     } else {
@@ -3247,6 +3276,13 @@ fn execute_map_record<B: InteractBackend>(
     Ok(CommandOutput::ok(text, payload))
 }
 
+const fn platform_str(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Android => "android",
+        Platform::Ios => "ios",
+    }
+}
+
 /// Polls `engine` for `steps` snapshots separated by `interval`, recording unique screens and
 /// inferred transitions into an [`AppMap`].
 ///
@@ -3263,14 +3299,35 @@ pub fn record_live_map<B: InteractBackend>(
     flush_out: Option<&Path>,
     sanitize_on_flush: bool,
 ) -> Result<AppMap, CliError> {
-    let platform = match engine.platform() {
-        Platform::Android => "android",
-        Platform::Ios => "ios",
-    };
+    let platform = engine.platform();
+    record_live_map_with_source(
+        platform,
+        steps,
+        interval,
+        flush_out,
+        sanitize_on_flush,
+        || {
+            let snap = engine.state().map_err(map_interact_error)?;
+            Ok((snap, Some(platform)))
+        },
+    )
+}
+
+fn record_live_map_with_source<F>(
+    initial_platform: Platform,
+    steps: usize,
+    interval: Duration,
+    flush_out: Option<&Path>,
+    sanitize_on_flush: bool,
+    mut next_snapshot: F,
+) -> Result<AppMap, CliError>
+where
+    F: FnMut() -> Result<(SnapshotScreen, Option<Platform>), CliError>,
+{
     let mut map = AppMap {
         schema_version: APP_MAP_SCHEMA_VERSION,
         app: None,
-        platform: platform.to_string(),
+        platform: platform_str(initial_platform).to_string(),
         sanitized: false,
         session_id: None,
         screens: Vec::new(),
@@ -3284,7 +3341,12 @@ pub fn record_live_map<B: InteractBackend>(
         if step > 0 && !interval.is_zero() {
             thread::sleep(interval);
         }
-        let snap = engine.state().map_err(map_interact_error)?;
+        let (snap, step_platform) = next_snapshot()?;
+        if step == 0 {
+            if let Some(plat) = step_platform {
+                map.platform = platform_str(plat).to_string();
+            }
+        }
         let fp = fingerprint_snapshot(&snap);
         let mut changed = false;
 

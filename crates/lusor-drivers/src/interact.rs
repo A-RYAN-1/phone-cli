@@ -204,7 +204,7 @@ impl ElementRect {
     }
 
     const fn contains_point(self, px: i64, py: i64) -> bool {
-        px >= self.x1 && px < self.x2 && py >= self.y1 && py < self.y2
+        px > self.x1 && px < self.x2 && py > self.y1 && py < self.y2
     }
 
     const fn is_contained_within(self, outer: Self, tolerance: i64) -> bool {
@@ -273,11 +273,237 @@ fn is_interactive_occluder(el: &InteractElement) -> bool {
         || contains_ascii_ignore_case(class, "menuitem")
 }
 
+fn ends_with_ascii_ignore_case(haystack: &str, suffix: &str) -> bool {
+    let h = haystack.as_bytes();
+    let s = suffix.as_bytes();
+    h.len() >= s.len() && h[h.len() - s.len()..].eq_ignore_ascii_case(s)
+}
+
+fn is_non_interactive_layout_container(el: &InteractElement) -> bool {
+    const PASS_THROUGH_SUFFIXES: &[&str] = &[
+        "layout",
+        "viewgroup",
+        "scrollview",
+        "recyclerview",
+        "viewpager",
+        "viewpager2",
+    ];
+    if is_interactive_occluder(el) {
+        return false;
+    }
+    let class = el.class.trim();
+    let simple = class.rsplit(['.', '$']).next().unwrap_or(class);
+    PASS_THROUGH_SUFFIXES
+        .iter()
+        .any(|suffix| ends_with_ascii_ignore_case(simple, suffix))
+}
+
 fn has_non_empty_occluder_label(el: &InteractElement) -> bool {
     [&el.text, &el.desc, &el.id, &el.value]
         .into_iter()
         .flatten()
         .any(|s| !trim_js_whitespace(s).is_empty())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OcclusionPlatform {
+    Android,
+    Ios,
+}
+
+fn is_android_element_class(class: &str) -> bool {
+    class.starts_with("android.")
+        || class.starts_with("androidx.")
+        || class.starts_with("com.android.")
+        || class.starts_with("com.google.android.")
+}
+
+fn has_android_resource_id(el: &InteractElement) -> bool {
+    el.id.as_deref().is_some_and(|id| id.contains(":id/"))
+}
+
+fn strip_xcui_prefix(trimmed: &str) -> Option<&str> {
+    const XCUI_PREFIX: &str = "XCUIElementType";
+    let prefix = trimmed.get(..XCUI_PREFIX.len())?;
+    if prefix.eq_ignore_ascii_case(XCUI_PREFIX) {
+        let rest = trimmed.get(XCUI_PREFIX.len()..)?;
+        (!rest.is_empty()).then_some(rest)
+    } else {
+        None
+    }
+}
+
+fn normalize_ios_class_name(class: &str) -> &str {
+    let trimmed = class.trim();
+    strip_xcui_prefix(trimmed).unwrap_or(trimmed)
+}
+
+/// Returns `true` when `class` is a recognized iOS accessibility element class
+/// (`XCUIElementType*`, WDA/AX short names such as `Toolbar` or `Button`, or `UIKit` bar/text classes).
+#[must_use]
+pub fn is_ios_element_class(class: &str) -> bool {
+    let trimmed = class.trim();
+    if strip_xcui_prefix(trimmed).is_some() {
+        return true;
+    }
+    matches!(
+        trimmed,
+        "Application"
+            | "Window"
+            | "Other"
+            | "Group"
+            | "Toolbar"
+            | "NavigationBar"
+            | "TabBar"
+            | "Alert"
+            | "Sheet"
+            | "StatusBar"
+            | "ScrollView"
+            | "CollectionView"
+            | "Table"
+            | "TableRow"
+            | "TableColumn"
+            | "PageIndicator"
+            | "Button"
+            | "Link"
+            | "Switch"
+            | "Toggle"
+            | "CheckBox"
+            | "RadioButton"
+            | "TextField"
+            | "SecureTextField"
+            | "SearchField"
+            | "TextView"
+            | "TextArea"
+            | "ComboBox"
+            | "Cell"
+            | "SegmentedControl"
+            | "Slider"
+            | "Picker"
+            | "PickerWheel"
+            | "DatePicker"
+            | "Stepper"
+            | "Tab"
+            | "Menu"
+            | "MenuItem"
+            | "MenuBarItem"
+            | "PopUpButton"
+            | "DisclosureTriangle"
+            | "Incrementor"
+            | "ColorWell"
+            | "Key"
+            | "Keyboard"
+            | "StaticText"
+            | "Image"
+            | "Icon"
+            | "WebView"
+            | "Map"
+            | "Popover"
+            | "Dialog"
+            | "Drawer"
+            | "ActivityIndicator"
+            | "ProgressIndicator"
+            | "LayoutArea"
+            | "LayoutItem"
+            | "SplitGroup"
+            | "Splitter"
+            | "Outline"
+            | "OutlineRow"
+            | "UIToolbar"
+            | "UINavigationBar"
+            | "UITabBar"
+            | "UITextView"
+    )
+}
+
+fn is_ios_opaque_overlay_class(class: &str) -> bool {
+    let short = normalize_ios_class_name(class);
+    short.eq_ignore_ascii_case("Toolbar")
+        || short.eq_ignore_ascii_case("NavigationBar")
+        || short.eq_ignore_ascii_case("TabBar")
+        || short.eq_ignore_ascii_case("Alert")
+        || short.eq_ignore_ascii_case("Sheet")
+        || short.eq_ignore_ascii_case("UIToolbar")
+        || short.eq_ignore_ascii_case("UINavigationBar")
+        || short.eq_ignore_ascii_case("UITabBar")
+}
+
+fn is_ios_excluded_container_class(class: &str) -> bool {
+    let short = normalize_ios_class_name(class);
+    short.eq_ignore_ascii_case("Other")
+        || short.eq_ignore_ascii_case("Group")
+        || short.eq_ignore_ascii_case("Window")
+        || short.eq_ignore_ascii_case("ScrollView")
+        || short.eq_ignore_ascii_case("CollectionView")
+        || short.eq_ignore_ascii_case("Table")
+        || short.eq_ignore_ascii_case("TableRow")
+        || short.eq_ignore_ascii_case("TableColumn")
+        || short.eq_ignore_ascii_case("Application")
+        || short.eq_ignore_ascii_case("PageIndicator")
+        || short.eq_ignore_ascii_case("StatusBar")
+        || short.eq_ignore_ascii_case("LayoutArea")
+        || short.eq_ignore_ascii_case("LayoutItem")
+        || short.eq_ignore_ascii_case("SplitGroup")
+        || short.eq_ignore_ascii_case("Splitter")
+        || short.eq_ignore_ascii_case("Outline")
+        || short.eq_ignore_ascii_case("OutlineRow")
+}
+
+fn is_ios_interactive_control_class(class: &str) -> bool {
+    let short = normalize_ios_class_name(class);
+    short.eq_ignore_ascii_case("Button")
+        || short.eq_ignore_ascii_case("Link")
+        || short.eq_ignore_ascii_case("Switch")
+        || short.eq_ignore_ascii_case("Toggle")
+        || short.eq_ignore_ascii_case("CheckBox")
+        || short.eq_ignore_ascii_case("RadioButton")
+        || short.eq_ignore_ascii_case("TextField")
+        || short.eq_ignore_ascii_case("SecureTextField")
+        || short.eq_ignore_ascii_case("SearchField")
+        || short.eq_ignore_ascii_case("TextView")
+        || short.eq_ignore_ascii_case("UITextView")
+        || short.eq_ignore_ascii_case("TextArea")
+        || short.eq_ignore_ascii_case("ComboBox")
+        || short.eq_ignore_ascii_case("Cell")
+        || short.eq_ignore_ascii_case("SegmentedControl")
+        || short.eq_ignore_ascii_case("Slider")
+        || short.eq_ignore_ascii_case("Picker")
+        || short.eq_ignore_ascii_case("PickerWheel")
+        || short.eq_ignore_ascii_case("DatePicker")
+        || short.eq_ignore_ascii_case("Stepper")
+        || short.eq_ignore_ascii_case("Tab")
+        || short.eq_ignore_ascii_case("MenuItem")
+        || short.eq_ignore_ascii_case("MenuBarItem")
+        || short.eq_ignore_ascii_case("PopUpButton")
+        || short.eq_ignore_ascii_case("DisclosureTriangle")
+        || short.eq_ignore_ascii_case("Incrementor")
+        || short.eq_ignore_ascii_case("ColorWell")
+        || short.eq_ignore_ascii_case("Key")
+}
+
+fn is_ios_interactive_occluder(el: &InteractElement) -> bool {
+    el.clickable
+        || el.checked == Some(true)
+        || el.selected == Some(true)
+        || el.focused == Some(true)
+        || el.range.is_some()
+        || is_ios_interactive_control_class(&el.class)
+}
+
+fn detect_occlusion_platform(elements: &[InteractElement]) -> OcclusionPlatform {
+    if elements
+        .iter()
+        .any(|el| is_android_element_class(&el.class))
+    {
+        return OcclusionPlatform::Android;
+    }
+    if elements.iter().any(|el| is_ios_element_class(&el.class)) {
+        return OcclusionPlatform::Ios;
+    }
+    if elements.iter().any(has_android_resource_id) {
+        return OcclusionPlatform::Android;
+    }
+    OcclusionPlatform::Android
 }
 
 #[derive(Clone, Copy)]
@@ -290,17 +516,47 @@ struct OccluderMeta {
 fn build_occluder_meta(
     el: &InteractElement,
     screen_size: Option<(f64, f64)>,
+    platform: OcclusionPlatform,
 ) -> Option<OccluderMeta> {
     let rect = ElementRect::from_frame(el.frame)?;
-    let backdrop = is_fullscreen_backdrop(el.frame, screen_size);
-    let system_bar = is_transient_system_bar_chrome(Platform::Android, el, None);
-    let interactive = !backdrop && !system_bar && is_interactive_occluder(el);
-    let can_occlude = !backdrop && !system_bar && (interactive || has_non_empty_occluder_label(el));
-    Some(OccluderMeta {
-        rect,
-        can_occlude,
-        interactive,
-    })
+    if is_fullscreen_backdrop(el.frame, screen_size) {
+        return Some(OccluderMeta {
+            rect,
+            can_occlude: false,
+            interactive: false,
+        });
+    }
+    match platform {
+        OcclusionPlatform::Android => {
+            let system_bar = is_transient_system_bar_chrome(Platform::Android, el, None);
+            let interactive = !system_bar && is_interactive_occluder(el);
+            let can_occlude = !system_bar
+                && (interactive
+                    || (!is_non_interactive_layout_container(el)
+                        && has_non_empty_occluder_label(el)));
+            Some(OccluderMeta {
+                rect,
+                can_occlude,
+                interactive,
+            })
+        }
+        OcclusionPlatform::Ios => {
+            if is_ios_excluded_container_class(&el.class) {
+                return Some(OccluderMeta {
+                    rect,
+                    can_occlude: false,
+                    interactive: false,
+                });
+            }
+            let interactive = is_ios_interactive_occluder(el);
+            let opaque_overlay = is_ios_opaque_overlay_class(&el.class);
+            Some(OccluderMeta {
+                rect,
+                can_occlude: interactive || opaque_overlay,
+                interactive,
+            })
+        }
+    }
 }
 
 fn occluder_rank(
@@ -314,11 +570,14 @@ fn occluder_rank(
 /// Returns the index of the best later element in preorder DFS that occludes `elements[idx]`'s
 /// tap center, or `None` when the element is unobstructed.
 ///
-/// Only considers elements `j > idx` with positive-area frames that contain `elements[idx]`'s
-/// center while excluding contained descendants, co-located identical-bounds layers (1 px
-/// tolerance), full-screen backdrop scrims, transparent system bar chrome, and unlabeled
-/// non-interactive layout wrappers. When multiple overlays cover the center, prefers the
-/// smallest-area interactive match (breaking ties toward the later paint-order index).
+/// Only considers elements `j > idx` with positive-area frames that strictly contain
+/// `elements[idx]`'s center while excluding contained descendants, co-located identical-bounds
+/// layers (1 px tolerance), full-screen backdrop scrims, transparent system bar chrome, unlabeled
+/// non-interactive wrappers, non-interactive Android layout containers, and transparent
+/// pass-through iOS containers. On iOS, clear opaque bars and overlays (`Toolbar`,
+/// `NavigationBar`, `TabBar`, `Alert`, `Sheet`) and interactive controls count as occluders.
+/// When multiple overlays cover the center, prefers the smallest-area interactive match
+/// (breaking ties toward the later paint-order index).
 #[must_use]
 pub fn occluded_by_later_element(
     elements: &[InteractElement],
@@ -329,33 +588,29 @@ pub fn occluded_by_later_element(
     let el_rect = ElementRect::from_frame(el.frame)?;
     let (cx, cy) = el_rect.center();
     let valid_screen = valid_screen_dimensions(screen_size);
+    let platform = detect_occlusion_platform(elements);
 
     let mut best: Option<(bool, i64, usize)> = None;
     for (offset, later) in elements.get(idx + 1..)?.iter().enumerate() {
-        let Some(later_rect) = ElementRect::from_frame(later.frame) else {
+        let Some(later_meta) = build_occluder_meta(later, valid_screen, platform) else {
             continue;
         };
-        if !later_rect.contains_point(cx, cy) {
+        if !later_meta.can_occlude || !later_meta.rect.contains_point(cx, cy) {
             continue;
         }
-        if later_rect.is_contained_within(el_rect, OCCLUSION_CONTAINMENT_TOLERANCE_PX) {
-            continue;
-        }
-        if is_fullscreen_backdrop(later.frame, valid_screen)
-            || is_transient_system_bar_chrome(Platform::Android, later, None)
+        if later_meta
+            .rect
+            .is_contained_within(el_rect, OCCLUSION_CONTAINMENT_TOLERANCE_PX)
         {
-            continue;
-        }
-        let interactive = is_interactive_occluder(later);
-        if !interactive && !has_non_empty_occluder_label(later) {
             continue;
         }
         let j = idx + 1 + offset;
         let is_better = best.is_none_or(|(b_int, b_area, b_j)| {
-            occluder_rank(interactive, later_rect.area, j) > occluder_rank(b_int, b_area, b_j)
+            occluder_rank(later_meta.interactive, later_meta.rect.area, j)
+                > occluder_rank(b_int, b_area, b_j)
         });
         if is_better {
-            best = Some((interactive, later_rect.area, j));
+            best = Some((later_meta.interactive, later_meta.rect.area, j));
         }
     }
     best.map(|(_, _, j)| j)
@@ -369,9 +624,10 @@ pub fn compute_occluders(
     screen_size: Option<(f64, f64)>,
 ) -> Vec<Option<usize>> {
     let valid_screen = valid_screen_dimensions(screen_size);
+    let platform = detect_occlusion_platform(elements);
     let metas: Vec<Option<OccluderMeta>> = elements
         .iter()
-        .map(|el| build_occluder_meta(el, valid_screen))
+        .map(|el| build_occluder_meta(el, valid_screen, platform))
         .collect();
 
     let mut out = Vec::with_capacity(elements.len());
@@ -3786,6 +4042,495 @@ mod tests {
         for idx in 0..elements.len() {
             assert_eq!(occluded_by_later_element(&elements, screen, idx), None);
         }
+    }
+
+    #[test]
+    fn occluded_by_later_element_skips_non_interactive_layout_containers_even_when_labeled() {
+        let mut chats_tab = sample_el(
+            "Chats",
+            Some("Chats"),
+            None,
+            "android.widget.Button",
+            [0, 2220, 270, 140],
+        );
+        chats_tab.clickable = true;
+
+        let mut contacts_tab = sample_el(
+            "Contacts",
+            Some("Contacts"),
+            None,
+            "android.widget.Button",
+            [270, 2220, 270, 140],
+        );
+        contacts_tab.clickable = true;
+
+        let web_tabs_overlay = sample_el(
+            "",
+            Some("Web tabs"),
+            Some("org.telegram.messenger:id/web_tabs"),
+            "android.widget.FrameLayout",
+            [0, 2200, 1080, 160],
+        );
+
+        let view_group = sample_el(
+            "Overlay group",
+            None,
+            None,
+            "android.view.ViewGroup",
+            [0, 2180, 1080, 180],
+        );
+        let scroll_view = sample_el(
+            "",
+            Some("Scroll container"),
+            None,
+            "androidx.core.widget.NestedScrollView",
+            [0, 2180, 1080, 180],
+        );
+        let recycler_view = sample_el(
+            "",
+            None,
+            Some("com.example:id/list"),
+            "androidx.recyclerview.widget.RecyclerView",
+            [0, 2180, 1080, 180],
+        );
+        let view_pager = sample_el(
+            "",
+            Some("Pages"),
+            None,
+            "androidx.viewpager.widget.ViewPager",
+            [0, 2180, 1080, 180],
+        );
+        let view_pager2 = sample_el(
+            "",
+            Some("Pages 2"),
+            None,
+            "androidx.viewpager2.widget.ViewPager2",
+            [0, 2180, 1080, 180],
+        );
+
+        let elements = vec![
+            chats_tab,
+            contacts_tab,
+            web_tabs_overlay,
+            view_group,
+            scroll_view,
+            recycler_view,
+            view_pager,
+            view_pager2,
+        ];
+        let screen = Some((1080.0, 2400.0));
+        assert_eq!(compute_occluders(&elements, screen), vec![None; 8]);
+        for idx in 0..elements.len() {
+            assert_eq!(occluded_by_later_element(&elements, screen, idx), None);
+        }
+    }
+
+    #[test]
+    fn occluded_by_later_element_keeps_clickable_frame_layout_overlay_as_occluder() {
+        let mut chats_tab = sample_el(
+            "Chats",
+            Some("Chats"),
+            None,
+            "android.widget.Button",
+            [0, 2220, 270, 140],
+        );
+        chats_tab.clickable = true;
+
+        let mut clickable_overlay = sample_el(
+            "",
+            Some("Mini app sheet"),
+            None,
+            "android.widget.FrameLayout",
+            [0, 2200, 1080, 160],
+        );
+        clickable_overlay.clickable = true;
+
+        let elements = vec![chats_tab, clickable_overlay];
+        let screen = Some((1080.0, 2400.0));
+        assert_eq!(compute_occluders(&elements, screen), vec![Some(1), None]);
+        assert_eq!(occluded_by_later_element(&elements, screen, 0), Some(1));
+        assert_eq!(occluded_by_later_element(&elements, screen, 1), None);
+    }
+
+    #[test]
+    fn occluded_by_later_element_skips_boundary_grazing_siblings_and_flags_strict_interior() {
+        let mut filter_button = sample_el(
+            "Filters",
+            Some("Filters"),
+            None,
+            "android.widget.RelativeLayout",
+            [42, 457, 116, 84],
+        );
+        filter_button.clickable = true;
+
+        let chip_list = sample_el(
+            "",
+            None,
+            Some("com.example:id/chip_list"),
+            "androidx.recyclerview.widget.RecyclerView",
+            [100, 457, 980, 84],
+        );
+
+        let mut grazing_chip = sample_el(
+            "Sort",
+            Some("Sort"),
+            None,
+            "android.widget.RelativeLayout",
+            [100, 457, 48, 84],
+        );
+        grazing_chip.clickable = true;
+
+        let screen = Some((1080.0, 2400.0));
+
+        let layout_elements = vec![filter_button.clone(), chip_list, grazing_chip];
+        assert_eq!(
+            compute_occluders(&layout_elements, screen),
+            vec![None, None, None]
+        );
+        assert_eq!(occluded_by_later_element(&layout_elements, screen, 0), None);
+
+        let mut left_grazing_sibling = sample_el(
+            "Adjacent chip",
+            Some("Adjacent chip"),
+            None,
+            "android.widget.RelativeLayout",
+            [100, 457, 120, 84],
+        );
+        left_grazing_sibling.clickable = true;
+
+        let left_graze = vec![filter_button.clone(), left_grazing_sibling];
+        assert_eq!(compute_occluders(&left_graze, screen), vec![None, None]);
+        assert_eq!(occluded_by_later_element(&left_graze, screen, 0), None);
+
+        let mut left_overlapping_sibling = sample_el(
+            "Adjacent chip",
+            Some("Adjacent chip"),
+            None,
+            "android.widget.RelativeLayout",
+            [99, 457, 120, 84],
+        );
+        left_overlapping_sibling.clickable = true;
+
+        let left_overlap = vec![filter_button.clone(), left_overlapping_sibling];
+        assert_eq!(
+            compute_occluders(&left_overlap, screen),
+            vec![Some(1), None]
+        );
+        assert_eq!(occluded_by_later_element(&left_overlap, screen, 0), Some(1));
+
+        let mut top_grazing_overlay = sample_el(
+            "Lower sheet",
+            Some("Lower sheet"),
+            None,
+            "android.widget.RelativeLayout",
+            [42, 499, 200, 84],
+        );
+        top_grazing_overlay.clickable = true;
+
+        let top_graze = vec![filter_button.clone(), top_grazing_overlay];
+        assert_eq!(compute_occluders(&top_graze, screen), vec![None, None]);
+        assert_eq!(occluded_by_later_element(&top_graze, screen, 0), None);
+
+        let mut top_overlapping_overlay = sample_el(
+            "Lower sheet",
+            Some("Lower sheet"),
+            None,
+            "android.widget.RelativeLayout",
+            [42, 498, 200, 84],
+        );
+        top_overlapping_overlay.clickable = true;
+
+        let top_overlap = vec![filter_button, top_overlapping_overlay];
+        assert_eq!(compute_occluders(&top_overlap, screen), vec![Some(1), None]);
+        assert_eq!(occluded_by_later_element(&top_overlap, screen, 0), Some(1));
+    }
+
+    #[test]
+    fn occluded_by_later_element_detects_ios_calendar_toolbar_and_skips_partial_overlap() {
+        let app = sample_el("", None, None, "Application", [0, 0, 393, 852]);
+        let window = sample_el("", None, None, "Window", [0, 0, 393, 852]);
+        let scroll = sample_el("", None, None, "ScrollView", [0, 96, 393, 756]);
+        let covered_event = sample_el(
+            "Team Sync, 5:00 PM to 6:00 PM",
+            None,
+            None,
+            "Button",
+            [56, 740, 320, 90],
+        );
+        let partial_event = sample_el(
+            "Lunch, 12:00 PM to 1:00 PM",
+            None,
+            None,
+            "Button",
+            [56, 680, 320, 100],
+        );
+        let toolbar = sample_el("", None, None, "Toolbar", [0, 761, 393, 83]);
+        let today_btn = sample_el("Today", None, None, "Button", [16, 769, 60, 44]);
+        let calendars_btn = sample_el("Calendars", None, None, "Button", [150, 769, 90, 44]);
+        let inbox_btn = sample_el("Inbox", None, None, "Button", [317, 769, 60, 44]);
+
+        let elements = vec![
+            app,
+            window,
+            scroll,
+            covered_event,
+            partial_event,
+            toolbar,
+            today_btn,
+            calendars_btn,
+            inbox_btn,
+        ];
+        let screen = Some((393.0, 852.0));
+        let expected = vec![None, None, None, Some(5), None, None, None, None, None];
+        assert_eq!(compute_occluders(&elements, screen), expected);
+        for (idx, exp) in expected.iter().enumerate() {
+            assert_eq!(occluded_by_later_element(&elements, screen, idx), *exp);
+        }
+    }
+
+    #[test]
+    fn occluded_by_later_element_detects_ios_nav_bar_tab_bar_alert_and_sheet_overlays() {
+        let screen = Some((393.0, 852.0));
+
+        let nav_elements = vec![
+            sample_el("Morning Standup", None, None, "Button", [56, 30, 320, 80]),
+            sample_el("Midday Sync", None, None, "Button", [56, 80, 320, 80]),
+            sample_el(
+                "December",
+                None,
+                None,
+                "XCUIElementTypeNavigationBar",
+                [0, 44, 393, 52],
+            ),
+            sample_el(
+                "Add",
+                None,
+                None,
+                "XCUIElementTypeButton",
+                [340, 50, 44, 40],
+            ),
+        ];
+        assert_eq!(
+            compute_occluders(&nav_elements, screen),
+            vec![Some(2), None, None, None]
+        );
+        assert_eq!(occluded_by_later_element(&nav_elements, screen, 0), Some(2));
+        assert_eq!(occluded_by_later_element(&nav_elements, screen, 1), None);
+
+        let tab_elements = vec![
+            sample_el("Item 12", None, None, "Cell", [0, 750, 393, 80]),
+            sample_el("", None, None, "TabBar", [0, 769, 393, 83]),
+            sample_el("Home", None, None, "Tab", [0, 769, 131, 49]),
+        ];
+        assert_eq!(
+            compute_occluders(&tab_elements, screen),
+            vec![Some(1), None, None]
+        );
+
+        let alert_elements = vec![
+            sample_el("Underlying Row", None, None, "Cell", [0, 380, 393, 50]),
+            sample_el("Delete event?", None, None, "Alert", [60, 340, 273, 180]),
+            sample_el("Cancel", None, None, "Button", [60, 476, 136, 44]),
+        ];
+        assert_eq!(
+            compute_occluders(&alert_elements, screen),
+            vec![Some(1), None, None]
+        );
+
+        let sheet_elements = vec![
+            sample_el("Top Action", None, None, "Button", [16, 200, 360, 44]),
+            sample_el(
+                "Background Action",
+                None,
+                None,
+                "Button",
+                [16, 500, 360, 44],
+            ),
+            sample_el("", None, None, "XCUIElementTypeSheet", [0, 450, 393, 402]),
+            sample_el("", None, None, "XCUIElementTypeSheet", [0, 0, 393, 852]),
+        ];
+        assert_eq!(
+            compute_occluders(&sheet_elements, screen),
+            vec![None, Some(2), None, None]
+        );
+        assert_eq!(
+            occluded_by_later_element(&sheet_elements, screen, 1),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn occluded_by_later_element_detects_ios_interactive_controls_and_prefers_control_over_bar() {
+        let screen = Some((393.0, 852.0));
+
+        let bar_and_button = vec![
+            sample_el("Event", None, None, "Button", [140, 770, 110, 44]),
+            sample_el("", None, None, "Toolbar", [0, 761, 393, 83]),
+            sample_el("Calendars", None, None, "Button", [130, 765, 130, 52]),
+        ];
+        assert_eq!(
+            compute_occluders(&bar_and_button, screen),
+            vec![Some(2), None, None]
+        );
+
+        let interactive_classes = [
+            "Button",
+            "XCUIElementTypeLink",
+            "Switch",
+            "TextField",
+            "XCUIElementTypeSecureTextField",
+            "SearchField",
+            "XCUIElementTypeCell",
+            "SegmentedControl",
+        ];
+        for cls in interactive_classes {
+            let elements = vec![
+                sample_el("Target", None, None, "Button", [50, 300, 200, 44]),
+                sample_el("Overlay", None, None, cls, [20, 290, 260, 64]),
+            ];
+            assert_eq!(
+                compute_occluders(&elements, screen),
+                vec![Some(1), None],
+                "expected iOS interactive class {cls} to occlude"
+            );
+            assert_eq!(
+                occluded_by_later_element(&elements, screen, 0),
+                Some(1),
+                "expected single-element check for {cls} to match"
+            );
+        }
+    }
+
+    #[test]
+    fn occluded_by_later_element_skips_ios_transparent_containers_and_non_interactive_wrappers() {
+        let screen = Some((393.0, 852.0));
+        let target = sample_el("Open Event", None, None, "Button", [56, 300, 280, 48]);
+
+        let excluded_classes = [
+            "Other",
+            "XCUIElementTypeOther",
+            "Group",
+            "XCUIElementTypeGroup",
+            "Window",
+            "XCUIElementTypeWindow",
+            "ScrollView",
+            "XCUIElementTypeScrollView",
+            "CollectionView",
+            "XCUIElementTypeCollectionView",
+            "Table",
+            "XCUIElementTypeTable",
+            "Application",
+            "XCUIElementTypeApplication",
+            "PageIndicator",
+            "XCUIElementTypePageIndicator",
+            "StatusBar",
+            "XCUIElementTypeStatusBar",
+            "StaticText",
+            "XCUIElementTypeStaticText",
+            "Image",
+            "XCUIElementTypeImage",
+        ];
+
+        let mut elements = vec![target];
+        for (i, cls) in excluded_classes.iter().enumerate() {
+            let mut wrapper = sample_el(
+                "Wrapper Label",
+                Some("Wrapper Desc"),
+                Some(&format!("wrapper_{i}")),
+                cls,
+                [16, 260, 360, 140],
+            );
+            if !cls.ends_with("StaticText") && !cls.ends_with("Image") {
+                wrapper.selected = Some(true);
+                wrapper.focused = Some(true);
+            }
+            elements.push(wrapper);
+        }
+        elements.push(sample_el(
+            "Same Bounds",
+            None,
+            None,
+            "Button",
+            [55, 299, 282, 50],
+        ));
+        elements.push(sample_el(
+            "Inner Child",
+            None,
+            None,
+            "Button",
+            [100, 308, 120, 32],
+        ));
+
+        let expected = vec![None; elements.len()];
+        assert_eq!(compute_occluders(&elements, screen), expected);
+        for idx in 0..elements.len() {
+            assert_eq!(occluded_by_later_element(&elements, screen, idx), None);
+        }
+    }
+
+    #[test]
+    fn ios_class_helpers_handle_multibyte_utf8_across_prefix_boundaries_without_panic() {
+        let screen = Some((393.0, 852.0));
+        let mut classes = vec![
+            "éXCUIElementTypeToolbar".to_string(),
+            "中UIButton".to_string(),
+            "🚀Bar".to_string(),
+            "XCUIElementTypéToolbar".to_string(),
+            "🚀🚀🚀🚀Bar".to_string(),
+        ];
+        for ch in ['é', '中', '🚀'] {
+            for pad in 0..=16 {
+                classes.push(format!("{}{ch}Toolbar", "a".repeat(pad)));
+            }
+        }
+
+        let elements: Vec<InteractElement> = classes
+            .iter()
+            .map(|class| {
+                assert!(!is_ios_element_class(class));
+                assert_eq!(normalize_ios_class_name(class), class.as_str());
+                sample_el("Item", None, None, class, [40, 200, 200, 44])
+            })
+            .collect();
+
+        let occluders = compute_occluders(&elements, screen);
+        assert_eq!(occluders.len(), elements.len());
+    }
+
+    #[test]
+    fn ios_snapshot_with_android_style_id_keeps_ios_occlusion_rules() {
+        let screen = Some((393.0, 852.0));
+        let elements = vec![
+            sample_el(
+                "Event Card",
+                None,
+                Some("com.example.calendar:id/event_card"),
+                "XCUIElementTypeButton",
+                [40, 740, 313, 60],
+            ),
+            sample_el(
+                "Floating Card",
+                None,
+                Some("com.example.calendar:id/floating_card"),
+                "XCUIElementTypeButton",
+                [40, 300, 313, 60],
+            ),
+            sample_el("", None, None, "XCUIElementTypeToolbar", [0, 750, 393, 102]),
+            sample_el(
+                "Wrapper",
+                Some("Container"),
+                Some("com.example.calendar:id/overlay_wrapper"),
+                "Other",
+                [0, 250, 393, 180],
+            ),
+        ];
+
+        assert_eq!(
+            compute_occluders(&elements, screen),
+            vec![Some(2), None, None, None]
+        );
+        assert_eq!(occluded_by_later_element(&elements, screen, 0), Some(2));
+        assert_eq!(occluded_by_later_element(&elements, screen, 1), None);
     }
 
     #[test]

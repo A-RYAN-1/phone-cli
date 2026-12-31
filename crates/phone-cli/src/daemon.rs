@@ -32,7 +32,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 
 use lusor_drivers::interact::{
-    Frame, InteractBackend, InteractEngine, Point, RawScreen, Selector, SnapshotScreen, Target,
+    Frame, InteractBackend, InteractElement, InteractEngine, Point, RawScreen, Selector,
+    SnapshotScreen, Target,
 };
 use lusor_drivers::uiautomator::ScreenSize;
 use lusor_format::Platform;
@@ -958,6 +959,8 @@ enum DaemonOpWire {
         read: Option<String>,
         #[serde(default)]
         include_som: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_raw_screen: bool,
     },
     Read {
         interactive: bool,
@@ -1060,6 +1063,37 @@ impl From<DaemonErrorWire> for CliError {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct DaemonSnapshotScreenWire {
+    screen: SnapshotScreen,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    clickable_flags: Vec<bool>,
+    platform: Platform,
+}
+
+impl DaemonSnapshotScreenWire {
+    fn from_screen(screen: SnapshotScreen, platform: Platform) -> Self {
+        let clickable_flags = if screen.elements.iter().any(|el| el.clickable) {
+            screen.elements.iter().map(|el| el.clickable).collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            screen,
+            clickable_flags,
+            platform,
+        }
+    }
+
+    fn into_screen_and_platform(mut self) -> (SnapshotScreen, Platform) {
+        for (el, clickable) in self.screen.elements.iter_mut().zip(self.clickable_flags) {
+            el.clickable = clickable;
+        }
+        (self.screen, self.platform)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct DaemonResponseWire {
     ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1074,6 +1108,8 @@ struct DaemonResponseWire {
     som_base64: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    raw_screen: Option<DaemonSnapshotScreenWire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     status: Option<DaemonStatusPayload>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1090,6 +1126,7 @@ impl DaemonResponseWire {
             screenshot_base64: None,
             som_base64: None,
             seq: None,
+            raw_screen: None,
             status: None,
             error: None,
         }
@@ -1104,6 +1141,7 @@ impl DaemonResponseWire {
             screenshot_base64: None,
             som_base64: None,
             seq: None,
+            raw_screen: None,
             status: None,
             error: Some(DaemonErrorWire::from(err)),
         }
@@ -2531,6 +2569,7 @@ fn process_daemon_request_line(
                     screenshot_base64: None,
                     som_base64: None,
                     seq: None,
+                    raw_screen: None,
                     status: Some(status),
                     error: None,
                 },
@@ -2548,6 +2587,7 @@ fn process_daemon_request_line(
                     screenshot_base64: None,
                     som_base64: None,
                     seq: None,
+                    raw_screen: None,
                     status: Some(status),
                     error: None,
                 },
@@ -2563,6 +2603,7 @@ fn process_daemon_request_line(
                 screenshot_base64: None,
                 som_base64: None,
                 seq: None,
+                raw_screen: None,
                 status: None,
                 error: None,
             },
@@ -2987,19 +3028,24 @@ fn find_reusable_warm_session(
     None
 }
 
-#[allow(clippy::fn_params_excessive_bools)]
-fn execute_warm_snapshot_or_read(
-    session: &mut WarmSession,
+#[allow(clippy::struct_excessive_bools)]
+struct WarmSnapshotOptions<'a> {
     interactive: bool,
     include_screenshot: bool,
-    read_raw: Option<&str>,
+    read_raw: Option<&'a str>,
     include_som: bool,
+    include_raw_screen: bool,
     format: OutputFormat,
     include_markdown_field: bool,
+}
+
+fn execute_warm_snapshot_or_read(
+    session: &mut WarmSession,
+    opts: &WarmSnapshotOptions<'_>,
 ) -> Result<DaemonResponseWire, CliError> {
-    let read_mode = if let Some(raw) = read_raw {
+    let read_mode = if let Some(raw) = opts.read_raw {
         SnapshotReadMode::parse(raw)?
-    } else if include_som {
+    } else if opts.include_som {
         SnapshotReadMode::Hybrid
     } else {
         SnapshotReadMode::Tree
@@ -3013,7 +3059,7 @@ fn execute_warm_snapshot_or_read(
     } else {
         None
     };
-    let png_opt = if include_screenshot || include_som {
+    let png_opt = if opts.include_screenshot || opts.include_som {
         if let Some(cached) = session.engine.backend_mut().take_last_screenshot_png() {
             Some(cached)
         } else {
@@ -3024,15 +3070,20 @@ fn execute_warm_snapshot_or_read(
         None
     };
 
-    let mut out = format_snapshot_output(&screen, interactive, format, include_markdown_field);
+    let mut out = format_snapshot_output(
+        &screen,
+        opts.interactive,
+        opts.format,
+        opts.include_markdown_field,
+    );
     attach_hybrid_vision_metadata(&mut out, read_mode, hybrid_summary.as_ref());
 
-    let screenshot_base64 = if include_screenshot {
+    let screenshot_base64 = if opts.include_screenshot {
         png_opt.as_deref().map(encode_base64)
     } else {
         None
     };
-    let som_base64 = if include_som {
+    let som_base64 = if opts.include_som {
         let png = png_opt.as_deref().ok_or_else(|| {
             CliError::runtime("som_error", "missing screenshot for Set-of-Mark rendering")
         })?;
@@ -3046,6 +3097,12 @@ fn execute_warm_snapshot_or_read(
     resp.screenshot_base64 = screenshot_base64;
     resp.som_base64 = som_base64;
     resp.seq = Some(screen.seq);
+    if opts.include_raw_screen {
+        resp.raw_screen = Some(DaemonSnapshotScreenWire::from_screen(
+            screen,
+            session.engine.platform(),
+        ));
+    }
     Ok(resp)
 }
 
@@ -3061,14 +3118,18 @@ fn execute_op_on_warm_session(
             include_screenshot,
             read,
             include_som,
+            include_raw_screen,
         } => execute_warm_snapshot_or_read(
             session,
-            interactive,
-            include_screenshot,
-            read.as_deref(),
-            include_som,
-            global.output_format(),
-            false,
+            &WarmSnapshotOptions {
+                interactive,
+                include_screenshot,
+                read_raw: read.as_deref(),
+                include_som,
+                include_raw_screen,
+                format: global.output_format(),
+                include_markdown_field: false,
+            },
         ),
         DaemonOpWire::Read {
             interactive,
@@ -3077,12 +3138,15 @@ fn execute_op_on_warm_session(
             include_som,
         } => execute_warm_snapshot_or_read(
             session,
-            interactive,
-            include_screenshot,
-            read.as_deref(),
-            include_som,
-            global.read_output_format(),
-            true,
+            &WarmSnapshotOptions {
+                interactive,
+                include_screenshot,
+                read_raw: read.as_deref(),
+                include_som,
+                include_raw_screen: false,
+                format: global.read_output_format(),
+                include_markdown_field: true,
+            },
         ),
         DaemonOpWire::Tap { target } => {
             let screen = active_screen_size(&session.engine);
@@ -3283,6 +3347,7 @@ fn execute_op_on_warm_session(
                 screenshot_base64: Some(encode_base64(&png)),
                 som_base64: None,
                 seq: Some(session.engine.seq()),
+                raw_screen: None,
                 status: None,
                 error: None,
             })
@@ -3692,23 +3757,21 @@ pub fn run_daemon_command(
     }
 }
 
-/// Routes an eligible local CLI command through the persistent warm daemon when `--daemon`,
-/// `PHONE_CLI_DAEMON=1`, or an already-running daemon socket is active.
+/// Resolves the active warm daemon socket when local daemon routing applies for `global`.
 ///
-/// Returns `Ok(None)` when the command should execute through the standard one-shot local path.
+/// Honors `--cloud`, explicit opt-out (`PHONE_CLI_DAEMON=0`), `--x86sim-bin` restrictions,
+/// explicit opt-in (`--daemon` or `PHONE_CLI_DAEMON=1`, spawning the daemon if needed), and
+/// automatic detection of an already-running warm daemon.
+///
+/// Returns `Ok(None)` when the caller should fall back to the one-shot local path.
 ///
 /// # Errors
 ///
-/// Returns [`CliError`] if `--daemon` conflicts with `--cloud` or `--x86sim-bin`, or if the
-/// daemon returns an error (including `stale_ref`, `device_leased`, or driver errors).
-pub fn maybe_route_via_daemon(
+/// Returns [`CliError`] if `--daemon` conflicts with `--cloud` or `--x86sim-bin`, if the socket
+/// path is invalid, or if spawning an explicitly requested daemon fails.
+pub(crate) fn resolve_active_daemon_socket(
     global: &GlobalOptions,
-    command: &CliCommand,
-) -> Result<Option<CommandOutput>, CliError> {
-    let Some(op) = command_to_daemon_op(command) else {
-        return Ok(None);
-    };
-
+) -> Result<Option<PathBuf>, CliError> {
     if global.cloud {
         if global.daemon {
             return Err(CliError::bad_request(
@@ -3755,6 +3818,246 @@ pub fn maybe_route_via_daemon(
         return Ok(None);
     }
 
+    Ok(Some(sock_path))
+}
+
+/// Client for capturing full `SnapshotScreen` values step-by-step from an active warm daemon
+/// (used by `phone map record` to share the daemon's warm `android-dex` / driver handle without
+/// holding a long-running blocking RPC inside the daemon).
+pub(crate) struct DaemonSnapshotClient {
+    sock_path: PathBuf,
+    wire_global: DaemonGlobalWire,
+    legacy_snapshot_only: bool,
+    cached_legacy_platform: Option<Platform>,
+}
+
+impl DaemonSnapshotClient {
+    pub(crate) fn new(sock_path: PathBuf, global: &GlobalOptions) -> Result<Self, CliError> {
+        let wire_global = DaemonGlobalWire::from_global(global)?;
+        Ok(Self {
+            sock_path,
+            wire_global,
+            legacy_snapshot_only: false,
+            cached_legacy_platform: None,
+        })
+    }
+
+    pub(crate) fn capture_snapshot(
+        &mut self,
+    ) -> Result<(SnapshotScreen, Option<Platform>), CliError> {
+        if !self.legacy_snapshot_only {
+            let req = DaemonRequestWire {
+                token: None,
+                global: self.wire_global.clone(),
+                command: DaemonOpWire::Snapshot {
+                    interactive: false,
+                    include_screenshot: false,
+                    read: Some("tree".to_string()),
+                    include_som: false,
+                    include_raw_screen: true,
+                },
+            };
+            match send_daemon_request(&self.sock_path, req) {
+                Ok(resp) => {
+                    if let Some(raw_wire) = resp.raw_screen {
+                        let (screen, platform) = raw_wire.into_screen_and_platform();
+                        return Ok((screen, Some(platform)));
+                    }
+                    self.legacy_snapshot_only = true;
+                    return self.finish_legacy_snapshot(&resp);
+                }
+                Err(err)
+                    if err.code == "bad_request" && err.message.contains("include_raw_screen") =>
+                {
+                    self.legacy_snapshot_only = true;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        let req = DaemonRequestWire {
+            token: None,
+            global: self.wire_global.clone(),
+            command: DaemonOpWire::Snapshot {
+                interactive: false,
+                include_screenshot: false,
+                read: Some("tree".to_string()),
+                include_som: false,
+                include_raw_screen: false,
+            },
+        };
+        let resp = send_daemon_request(&self.sock_path, req)?;
+        self.finish_legacy_snapshot(&resp)
+    }
+
+    fn finish_legacy_snapshot(
+        &mut self,
+        resp: &DaemonResponseWire,
+    ) -> Result<(SnapshotScreen, Option<Platform>), CliError> {
+        let val = resp.json.as_ref().ok_or_else(|| {
+            CliError::runtime("daemon_error", "daemon snapshot reply missing JSON payload")
+        })?;
+        let screen = parse_legacy_snapshot_json(val, resp.seq)?;
+        let platform = self.infer_legacy_platform();
+        Ok((screen, platform))
+    }
+
+    fn infer_legacy_platform(&mut self) -> Option<Platform> {
+        if let Some(plat) = self.cached_legacy_platform {
+            return Some(plat);
+        }
+        let inferred = match self.wire_global.platform {
+            Some(TargetPlatform::Android) => Some(Platform::Android),
+            Some(TargetPlatform::Ios | TargetPlatform::MacOs) => Some(Platform::Ios),
+            None => probe_daemon_status(&self.sock_path).and_then(|status| {
+                let matched = self
+                    .wire_global
+                    .session
+                    .as_deref()
+                    .and_then(|key| status.active_sessions.iter().find(|s| s.session_key == key))
+                    .or_else(|| {
+                        self.wire_global
+                            .device
+                            .as_deref()
+                            .and_then(|dev| status.active_sessions.iter().find(|s| s.device == dev))
+                    })
+                    .or_else(|| {
+                        (status.active_sessions.len() == 1).then(|| &status.active_sessions[0])
+                    })?;
+                if matched.platform.eq_ignore_ascii_case("android") {
+                    Some(Platform::Android)
+                } else {
+                    Some(Platform::Ios)
+                }
+            }),
+        };
+        self.cached_legacy_platform = inferred;
+        inferred
+    }
+}
+
+fn parse_legacy_snapshot_json(
+    val: &Value,
+    fallback_seq: Option<u64>,
+) -> Result<SnapshotScreen, CliError> {
+    let seq = val
+        .get("seq")
+        .and_then(Value::as_u64)
+        .or(fallback_seq)
+        .unwrap_or(0);
+    let app = val
+        .get("app")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let size = val.get("screen").and_then(|s| {
+        let width = s
+            .get("width")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())?;
+        let height = s
+            .get("height")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())?;
+        Some(ScreenSize { width, height })
+    });
+    let raw_elements = val
+        .get("elements")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            CliError::runtime(
+                "daemon_error",
+                "daemon snapshot reply missing elements array",
+            )
+        })?;
+    let mut elements = Vec::with_capacity(raw_elements.len());
+    for item in raw_elements {
+        let frame_arr = item
+            .get("frame")
+            .and_then(Value::as_array)
+            .filter(|a| a.len() == 4)
+            .ok_or_else(|| {
+                CliError::runtime(
+                    "daemon_error",
+                    "daemon snapshot element missing valid 4-element frame",
+                )
+            })?;
+        let mut frame = [0i32; 4];
+        for (slot, raw) in frame.iter_mut().zip(frame_arr.iter()) {
+            *slot = raw
+                .as_i64()
+                .and_then(|n| i32::try_from(n).ok())
+                .ok_or_else(|| {
+                    CliError::runtime(
+                        "daemon_error",
+                        "daemon snapshot element frame contains non-integer coordinate",
+                    )
+                })?;
+        }
+        elements.push(InteractElement {
+            r#ref: item
+                .get("ref")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+            frame,
+            text: item
+                .get("text")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+            desc: item
+                .get("desc")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+            id: item
+                .get("res")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+            class: item
+                .get("class")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            value: item
+                .get("value")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+            range: None,
+            checked: item.get("checked").and_then(Value::as_bool),
+            selected: item.get("selected").and_then(Value::as_bool),
+            disabled: item.get("disabled").and_then(Value::as_bool),
+            focused: item.get("focused").and_then(Value::as_bool),
+            clickable: false,
+        });
+    }
+    Ok(SnapshotScreen {
+        seq,
+        size,
+        app,
+        elements,
+        formatted: None,
+    })
+}
+
+/// Routes an eligible local CLI command through the persistent warm daemon when `--daemon`,
+/// `PHONE_CLI_DAEMON=1`, or an already-running daemon socket is active.
+///
+/// Returns `Ok(None)` when the command should execute through the standard one-shot local path.
+///
+/// # Errors
+///
+/// Returns [`CliError`] if `--daemon` conflicts with `--cloud` or `--x86sim-bin`, or if the
+/// daemon returns an error (including `stale_ref`, `device_leased`, or driver errors).
+pub fn maybe_route_via_daemon(
+    global: &GlobalOptions,
+    command: &CliCommand,
+) -> Result<Option<CommandOutput>, CliError> {
+    let Some(op) = command_to_daemon_op(command) else {
+        return Ok(None);
+    };
+
+    let Some(sock_path) = resolve_active_daemon_socket(global)? else {
+        return Ok(None);
+    };
+
     let wire_global = DaemonGlobalWire::from_global(global)?;
     let req = DaemonRequestWire {
         token: None,
@@ -3778,6 +4081,7 @@ fn command_to_daemon_op(command: &CliCommand) -> Option<DaemonOpWire> {
             include_screenshot: screenshot.is_some(),
             read: Some(read.as_str().to_string()),
             include_som: som.is_some(),
+            include_raw_screen: false,
         }),
         CliCommand::Read {
             interactive,
@@ -4042,5 +4346,110 @@ mod tests {
         assert_eq!(stopped_envelope["ok"], json!(true));
         assert_eq!(stopped_envelope["running"], json!(false));
         assert_eq!(stopped_envelope["socket"], json!(sock_str));
+    }
+
+    #[test]
+    fn daemon_snapshot_wire_omits_raw_screen_by_default_and_roundtrips_clickable_flags() {
+        let normal_op = DaemonOpWire::Snapshot {
+            interactive: true,
+            include_screenshot: false,
+            read: Some("tree".to_string()),
+            include_som: false,
+            include_raw_screen: false,
+        };
+        let encoded_op = serde_json::to_value(&normal_op).expect("encode snapshot op");
+        assert!(
+            encoded_op.get("include_raw_screen").is_none(),
+            "normal snapshot request must omit include_raw_screen for wire compat: {encoded_op}"
+        );
+
+        let raw_op = DaemonOpWire::Snapshot {
+            interactive: false,
+            include_screenshot: false,
+            read: Some("tree".to_string()),
+            include_som: false,
+            include_raw_screen: true,
+        };
+        let encoded_raw_op = serde_json::to_value(&raw_op).expect("encode raw snapshot op");
+        assert_eq!(encoded_raw_op["include_raw_screen"], json!(true));
+
+        let legacy_request = json!({
+            "op": "snapshot",
+            "interactive": true,
+            "include_screenshot": false,
+            "read": "tree",
+            "include_som": false
+        });
+        let decoded_legacy: DaemonOpWire =
+            serde_json::from_value(legacy_request).expect("decode legacy snapshot op");
+        assert!(matches!(
+            decoded_legacy,
+            DaemonOpWire::Snapshot {
+                include_raw_screen: false,
+                ..
+            }
+        ));
+
+        let normal_resp = DaemonResponseWire::from_output(CommandOutput::ok("ok", json!({})));
+        let encoded_resp = serde_json::to_value(&normal_resp).expect("encode normal resp");
+        assert!(
+            encoded_resp.get("rawScreen").is_none(),
+            "normal snapshot reply must omit rawScreen: {encoded_resp}"
+        );
+
+        let screen = SnapshotScreen {
+            seq: 4,
+            size: Some(ScreenSize {
+                width: 1080,
+                height: 2400,
+            }),
+            app: Some("com.example.shop".to_string()),
+            elements: vec![
+                InteractElement {
+                    r#ref: Some("e0".to_string()),
+                    frame: [0, 100, 1080, 120],
+                    text: Some("Home".to_string()),
+                    desc: None,
+                    id: Some("com.example.shop:id/toolbar_title".to_string()),
+                    class: "android.widget.TextView".to_string(),
+                    value: None,
+                    range: None,
+                    checked: None,
+                    selected: None,
+                    disabled: None,
+                    focused: None,
+                    clickable: false,
+                },
+                InteractElement {
+                    r#ref: Some("e1".to_string()),
+                    frame: [40, 2000, 200, 100],
+                    text: None,
+                    desc: Some("Profile".to_string()),
+                    id: Some("com.example.shop:id/tab_profile".to_string()),
+                    class: "android.view.ViewGroup".to_string(),
+                    value: None,
+                    range: None,
+                    checked: None,
+                    selected: Some(true),
+                    disabled: None,
+                    focused: None,
+                    clickable: true,
+                },
+            ],
+            formatted: Some(
+                "<TextView text=\"Home\" />\n[1]<ViewGroup desc=\"Profile\" scrollable=true password=true />"
+                    .to_string(),
+            ),
+        };
+
+        let wire = DaemonSnapshotScreenWire::from_screen(screen.clone(), Platform::Android);
+        let serialized = serde_json::to_string(&wire).expect("serialize wire");
+        let restored: DaemonSnapshotScreenWire =
+            serde_json::from_str(&serialized).expect("deserialize wire");
+        let (restored_screen, restored_platform) = restored.into_screen_and_platform();
+        assert_eq!(restored_platform, Platform::Android);
+        assert_eq!(restored_screen, screen);
+        assert!(!restored_screen.elements[0].clickable);
+        assert!(restored_screen.elements[1].clickable);
     }
 }
