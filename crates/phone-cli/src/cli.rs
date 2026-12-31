@@ -1159,13 +1159,18 @@ impl McpClient {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpAction {
     /// Run the zero-config stdio JSON-RPC 2.0 MCP server.
-    Stdio,
+    Stdio {
+        /// Optional operator-chosen directory confining MCP `phone_screenshot` file writes.
+        screenshot_dir: Option<String>,
+    },
     /// Run the loopback-only Streamable HTTP MCP server (`POST`/`GET`/`DELETE /mcp`).
     Http {
         /// Loopback bind address (`127.0.0.1:<port>`, `[::1]:<port>`, or `localhost:<port>`).
         bind: String,
         /// Optional environment variable name holding the bearer token (never raw secret on argv).
         bearer_token_env: Option<String>,
+        /// Optional operator-chosen directory confining MCP `phone_screenshot` file writes.
+        screenshot_dir: Option<String>,
     },
     /// Print zero-network client configuration snippets for Claude Code, Cursor, Codex, and Pi.
     Add {
@@ -1882,7 +1887,7 @@ pub fn usage_for(verb: Option<&str>) -> &'static str {
         Some("release") => "Usage: phone release [device] [--device <id-or-name>] (--token <token> | --lease <token> | --force) [--format <compact|markdown|json>] [--json]\n",
         Some("lease") => "Usage: phone lease acquire [device] [--device <id-or-name>] [--ttl-secs <1..86400>] [--holder <label>] [--pid <pid>] [--wait-secs <0..3600>] [--json]\n       phone lease renew [device] --lease <token> [--ttl-secs <1..86400>] [--json]\n       phone lease release [device] (--lease <token> | --force) [--json]\n       phone lease status [device] [--device <id-or-name>] [--json]\n",
         Some("daemon") => "Usage: phone daemon start [--daemon-sock <path>] [--idle-secs <0..86400>] [--foreground] [--json]\n       phone daemon stop [--daemon-sock <path>] [--json]\n       phone daemon status [--daemon-sock <path>] [--json]\n",
-        Some("mcp" | "add-mcp") => "Usage: phone mcp [--device <id>] [--platform <ios|android>] [--ios-host <ip-or-host[:port]>] [--wda-url <url>] [--cloud]\n       phone mcp --http [127.0.0.1:<port>] [--bearer-token-env <ENV_VAR>] [--device <id>] [--platform <ios|android>] [--ios-host <ip-or-host[:port]>] [--wda-url <url>] [--cloud] [--json]\n       phone mcp add [claude|cursor|codex|pi|all] [--http [url]] [--bearer-token-env <ENV_VAR>] [--json]\n       phone mcp --print-config [--client <claude|cursor|codex|pi|all>] [--http [url]] [--bearer-token-env <ENV_VAR>] [--json]\n       (alias: phone add-mcp ...)\n",
+        Some("mcp" | "add-mcp") => "Usage: phone mcp [--screenshot-dir <dir>] [--device <id>] [--platform <ios|android>] [--ios-host <ip-or-host[:port]>] [--wda-url <url>] [--cloud]\n       phone mcp --http [127.0.0.1:<port>] [--bearer-token-env <ENV_VAR>] [--screenshot-dir <dir>] [--device <id>] [--platform <ios|android>] [--ios-host <ip-or-host[:port]>] [--wda-url <url>] [--cloud] [--json]\n       phone mcp add [claude|cursor|codex|pi|all] [--http [url]] [--bearer-token-env <ENV_VAR>] [--json]\n       phone mcp --print-config [--client <claude|cursor|codex|pi|all>] [--http [url]] [--bearer-token-env <ENV_VAR>] [--json]\n       (alias: phone add-mcp ...; env PHONE_CLI_MCP_SCREENSHOT_DIR)\n",
         _ => ROOT_USAGE,
     }
 }
@@ -2269,7 +2274,9 @@ fn parse_pid_value(raw: &str) -> Result<u32, CliError> {
 #[allow(clippy::too_many_lines)]
 fn parse_mcp(args: &[String]) -> Result<McpAction, CliError> {
     if args.is_empty() {
-        return Ok(McpAction::Stdio);
+        return Ok(McpAction::Stdio {
+            screenshot_dir: None,
+        });
     }
 
     if args
@@ -2288,6 +2295,7 @@ fn parse_mcp(args: &[String]) -> Result<McpAction, CliError> {
     let mut bind: Option<String> = None;
     let mut port_override: Option<u16> = None;
     let mut bearer_token_env: Option<String> = None;
+    let mut screenshot_dir: Option<String> = None;
     let mut idx = 0usize;
 
     while idx < args.len() {
@@ -2345,6 +2353,15 @@ fn parse_mcp(args: &[String]) -> Result<McpAction, CliError> {
                 "bad_request",
                 "refusing raw secret on command line; pass --bearer-token-env <ENV_VAR> instead",
             ));
+        } else if arg == "--screenshot-dir" || arg.starts_with("--screenshot-dir=") {
+            let val = take_opt_value(args, &mut idx, "--screenshot-dir")?;
+            if val.contains('\0') {
+                return Err(CliError::bad_request(
+                    "invalid_screenshot_dir",
+                    "--screenshot-dir cannot contain NUL bytes",
+                ));
+            }
+            set_unique(&mut screenshot_dir, val, "--screenshot-dir")?;
         } else if arg.starts_with('-') {
             return Err(CliError::bad_request(
                 "unsupported_option",
@@ -2365,7 +2382,7 @@ fn parse_mcp(args: &[String]) -> Result<McpAction, CliError> {
                 "--bearer-token-env, --bind, and --port require --http",
             ));
         }
-        return Ok(McpAction::Stdio);
+        return Ok(McpAction::Stdio { screenshot_dir });
     }
 
     if bind.is_some() && port_override.is_some() {
@@ -2388,6 +2405,7 @@ fn parse_mcp(args: &[String]) -> Result<McpAction, CliError> {
     Ok(McpAction::Http {
         bind: normalized_bind,
         bearer_token_env,
+        screenshot_dir,
     })
 }
 

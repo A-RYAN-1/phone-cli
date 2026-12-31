@@ -372,7 +372,9 @@ fn parses_all_thirteen_verbs_and_aliases() {
     );
     assert_eq!(
         parse_args(&s(&["mcp"])).expect("mcp").command,
-        Command::Mcp(McpAction::Stdio)
+        Command::Mcp(McpAction::Stdio {
+            screenshot_dir: None
+        })
     );
 }
 
@@ -15973,6 +15975,7 @@ fn parses_mcp_http_and_add_and_lease_cli_arguments() {
         Command::Mcp(McpAction::Http {
             bind: "127.0.0.1:8788".to_string(),
             bearer_token_env: None,
+            screenshot_dir: None,
         })
     );
     assert_eq!(
@@ -15988,6 +15991,7 @@ fn parses_mcp_http_and_add_and_lease_cli_arguments() {
         Command::Mcp(McpAction::Http {
             bind: "127.0.0.1:0".to_string(),
             bearer_token_env: Some("PHONE_MCP_TOKEN".to_string()),
+            screenshot_dir: None,
         })
     );
     assert_eq!(
@@ -15997,6 +16001,7 @@ fn parses_mcp_http_and_add_and_lease_cli_arguments() {
         Command::Mcp(McpAction::Http {
             bind: "127.0.0.1:9123".to_string(),
             bearer_token_env: None,
+            screenshot_dir: None,
         })
     );
     assert_eq!(
@@ -16006,6 +16011,7 @@ fn parses_mcp_http_and_add_and_lease_cli_arguments() {
         Command::Mcp(McpAction::Http {
             bind: "[::1]:0".to_string(),
             bearer_token_env: None,
+            screenshot_dir: None,
         })
     );
 
@@ -16163,6 +16169,7 @@ fn mcp_http_server_enforces_sessions_isolation_origin_host_bearer_and_delete() {
             defaults: GlobalOptions::default(),
             bearer_token: Some(bearer.clone()),
             bearer_token_env: Some("TEST_MCP_TOKEN".to_string()),
+            screenshot_dir: None,
         },
         move |global, _cmd| {
             recorded_clone.lock().unwrap().push(global.session.clone());
@@ -21716,6 +21723,7 @@ fn mcp_http_isolates_named_sessions_rejects_malformed_jsonrpc_and_skips_expired_
             },
             bearer_token: None,
             bearer_token_env: None,
+            screenshot_dir: None,
         },
         std::time::Duration::from_millis(180),
         move |global, cmd| {
@@ -22784,6 +22792,7 @@ fn mcp_http_rejects_duplicate_protocol_header_on_initialize_missing_method_and_n
             defaults: GlobalOptions::default(),
             bearer_token: None,
             bearer_token_env: None,
+            screenshot_dir: None,
         },
         std::time::Duration::from_secs(2),
         |_global, _cmd| Ok(CommandOutput::ok("ok", json!({}))),
@@ -23619,6 +23628,7 @@ fn mcp_http_tokenless_refuses_macos_desktop_but_auth_http_and_stdio_allow_it() {
             defaults: GlobalOptions::default(),
             bearer_token: None,
             bearer_token_env: None,
+            screenshot_dir: None,
         },
         move |_global, _cmd| {
             tokenless_calls_cb.fetch_add(1, Ordering::SeqCst);
@@ -23709,6 +23719,7 @@ fn mcp_http_tokenless_refuses_macos_desktop_but_auth_http_and_stdio_allow_it() {
                 defaults,
                 bearer_token: None,
                 bearer_token_env: None,
+                screenshot_dir: None,
             },
             move |_global, _cmd| {
                 default_calls_cb.fetch_add(1, Ordering::SeqCst);
@@ -23754,6 +23765,7 @@ fn mcp_http_tokenless_refuses_macos_desktop_but_auth_http_and_stdio_allow_it() {
             defaults: GlobalOptions::default(),
             bearer_token: Some(bearer.clone()),
             bearer_token_env: Some("TEST_MACOS_TOKEN".to_string()),
+            screenshot_dir: None,
         },
         move |_global, _cmd| {
             auth_calls_cb.fetch_add(1, Ordering::SeqCst);
@@ -24232,6 +24244,7 @@ fn macos_post_resolution_guard_blocks_display_name_on_tokenless_http_and_mobile_
             defaults: GlobalOptions::default(),
             bearer_token: None,
             bearer_token_env: None,
+            screenshot_dir: None,
         },
         move |global, _cmd| {
             assert!(
@@ -24345,6 +24358,7 @@ fn tokenless_http_generic_doctor_skips_macos_desktop_probe() {
             defaults: GlobalOptions::default(),
             bearer_token: None,
             bearer_token_env: None,
+            screenshot_dir: None,
         },
         move |global, cmd| {
             assert!(global.disallow_macos_desktop);
@@ -25199,8 +25213,27 @@ fn mcp_schema_and_routing_expose_ios_host_on_device_tools_only() {
     .expect_err("invalid scheme");
     assert_eq!(err_bad.code, "bad_request");
 
+    let cloud_override_err = parse_mcp_tool_call(
+        "phone_snapshot",
+        &json!({ "ios_host": "100.64.0.12", "cloud": true }),
+        &defaults,
+    )
+    .expect_err("local MCP must reject per-call cloud: true");
+    assert_eq!(cloud_override_err.code, "mode_locked");
+
+    let cloud_defaults = GlobalOptions {
+        cloud: true,
+        ..GlobalOptions::default()
+    };
+    let cloud_ios_host_err = parse_mcp_tool_call(
+        "phone_snapshot",
+        &json!({ "ios_host": "100.64.0.12" }),
+        &cloud_defaults,
+    )
+    .expect_err("cloud MCP must reject ios_host");
+    assert_eq!(cloud_ios_host_err.code, "bad_request");
+
     for args in [
-        json!({ "ios_host": "100.64.0.12", "cloud": true }),
         json!({ "ios_host": "100.64.0.12", "platform": "android" }),
         json!({ "ios_host": "100.64.0.12", "wdaUrl": "http://127.0.0.1:8100" }),
         json!({ "ios_host": "100.64.0.12", "vphoneSock": "/tmp/vphone.sock" }),
@@ -27498,5 +27531,773 @@ fn cloud_ios_walk_step_back_enforces_denylist_during_stale_recovery() {
     assert!(
         open_app_count >= 1,
         "when only a denylisted Back control exists, iOS step_back_once must fall back to openApp"
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn mcp_locks_local_and_cloud_mode_across_all_tools_and_diagnostics() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let local_defaults = GlobalOptions::default();
+    let cloud_defaults = GlobalOptions {
+        cloud: true,
+        ..GlobalOptions::default()
+    };
+
+    let local_sample_calls = [
+        ("phone_devices", json!({ "cloud": true })),
+        ("phone_doctor", json!({ "cloud": true })),
+        ("phone_snapshot", json!({ "cloud": true })),
+        ("phone_read", json!({ "cloud": true })),
+        ("phone_tap", json!({ "x": 10, "y": 20, "cloud": true })),
+        ("phone_type", json!({ "text": "hello", "cloud": true })),
+        ("phone_swipe", json!({ "direction": "up", "cloud": true })),
+        (
+            "phone_scroll",
+            json!({ "direction": "down", "cloud": true }),
+        ),
+        ("phone_press", json!({ "key": "home", "cloud": true })),
+        ("phone_open", json!({ "target": "settings", "cloud": true })),
+        ("phone_screenshot", json!({ "cloud": true })),
+        ("phone_browser", json!({ "action": "ws", "cloud": true })),
+    ];
+    for (tool, args) in &local_sample_calls {
+        let err = parse_mcp_tool_call(tool, args, &local_defaults)
+            .expect_err(&format!("local MCP must reject cloud: true on {tool}"));
+        assert_eq!(
+            err.code, "mode_locked",
+            "unexpected code for {tool}: {err:?}"
+        );
+    }
+
+    let bad_bool = parse_mcp_tool_call(
+        "phone_devices",
+        &json!({ "cloud": "true" }),
+        &local_defaults,
+    )
+    .expect_err("non-boolean cloud must fail");
+    assert_eq!(bad_bool.code, "bad_request");
+
+    let (same_local, _) =
+        parse_mcp_tool_call("phone_devices", &json!({ "cloud": false }), &local_defaults)
+            .expect("matching cloud: false allowed as no-op in local mode");
+    assert!(!same_local.cloud);
+
+    let local_doctor_cloud = parse_mcp_tool_call(
+        "phone_doctor",
+        &json!({ "target": "cloud" }),
+        &local_defaults,
+    )
+    .expect_err("local MCP must reject phone_doctor target cloud");
+    assert_eq!(local_doctor_cloud.code, "mode_locked");
+
+    for target in ["all", "ios", "android", "macos"] {
+        let (g, cmd) = parse_mcp_tool_call(
+            "phone_doctor",
+            &json!({ "target": target }),
+            &local_defaults,
+        )
+        .unwrap_or_else(|err| panic!("local MCP should allow doctor target {target}: {err:?}"));
+        assert!(!g.cloud);
+        assert!(matches!(cmd, Command::Doctor(_)));
+    }
+
+    let cloud_false_err =
+        parse_mcp_tool_call("phone_devices", &json!({ "cloud": false }), &cloud_defaults)
+            .expect_err("cloud MCP must reject cloud: false");
+    assert_eq!(cloud_false_err.code, "mode_locked");
+
+    let (same_cloud, _) =
+        parse_mcp_tool_call("phone_devices", &json!({ "cloud": true }), &cloud_defaults)
+            .expect("matching cloud: true allowed as no-op in cloud mode");
+    assert!(same_cloud.cloud);
+
+    for target in ["ios", "iphone", "android", "macos", "desktop"] {
+        let err = parse_mcp_tool_call(
+            "phone_doctor",
+            &json!({ "target": target }),
+            &cloud_defaults,
+        )
+        .expect_err(&format!("cloud MCP must reject doctor target {target}"));
+        assert_eq!(err.code, "mode_locked");
+    }
+
+    for (target, expected) in [("cloud", DoctorTarget::Cloud), ("all", DoctorTarget::All)] {
+        let (g, cmd) = parse_mcp_tool_call(
+            "phone_doctor",
+            &json!({ "target": target }),
+            &cloud_defaults,
+        )
+        .unwrap_or_else(|err| panic!("cloud MCP should allow doctor target {target}: {err:?}"));
+        assert!(g.cloud);
+        assert_eq!(cmd, Command::Doctor(expected));
+    }
+
+    let calls = AtomicUsize::new(0);
+    let mock_exec = |_g: &GlobalOptions, _c: &Command| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(CommandOutput::ok("ok", json!({})))
+    };
+
+    let blocked_local_req = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"phone_doctor","arguments":{"target":"cloud"}}}"#;
+    let resp = handle_jsonrpc_line(blocked_local_req, &local_defaults, &mock_exec)
+        .expect("jsonrpc response");
+    assert_eq!(resp.pointer("/result/isError"), Some(&json!(true)));
+    assert_eq!(
+        resp.pointer("/result/structuredContent/code"),
+        Some(&json!("mode_locked"))
+    );
+
+    let blocked_cloud_req = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"phone_doctor","arguments":{"target":"android"}}}"#;
+    let resp2 = handle_jsonrpc_line(blocked_cloud_req, &cloud_defaults, &mock_exec)
+        .expect("jsonrpc response");
+    assert_eq!(resp2.pointer("/result/isError"), Some(&json!(true)));
+    assert_eq!(
+        resp2.pointer("/result/structuredContent/code"),
+        Some(&json!("mode_locked"))
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "mode_locked calls must never reach executor"
+    );
+}
+
+#[test]
+fn local_doctor_ignores_saved_lusor_login_and_api_key() {
+    let _env_guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let fake_home = tempfile::tempdir().expect("tempdir");
+    let lusor_dir = fake_home.path().join(".lusor");
+    std::fs::create_dir_all(&lusor_dir).expect("mkdir .lusor");
+    std::fs::write(
+        lusor_dir.join("config.json"),
+        r#"{"apiKey":"lusor_saved_login_token"}"#,
+    )
+    .expect("write saved login");
+
+    let _home = ScopedEnvVar::set("HOME", &fake_home.path().to_string_lossy());
+    let _api_key = ScopedEnvVar::set("LUSOR_API_KEY", "lusor_env_api_key");
+    // Invalid scheme fails immediately if any cloud code path calls resolve_cloud_api_url().
+    let _api_url = ScopedEnvVar::set("LUSOR_API_URL", "ftp://invalid.local");
+
+    assert_eq!(
+        crate::cloud::load_cloud_api_key().as_deref(),
+        Some("lusor_env_api_key")
+    );
+
+    let local_out = crate::doctor::run_doctor(&GlobalOptions::default(), DoctorTarget::Android)
+        .expect("local doctor android must succeed without consulting cloud");
+    assert_eq!(local_out.json["ready"]["cloud"], json!(false));
+    let checks = local_out.json["checks"].as_array().expect("checks array");
+    assert!(
+        !checks.iter().any(|c| {
+            c.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("cloud."))
+        }),
+        "local doctor must not run cloud checks: {checks:?}"
+    );
+
+    let cloud_global = GlobalOptions {
+        cloud: true,
+        ..GlobalOptions::default()
+    };
+    let cloud_err = crate::doctor::run_doctor(&cloud_global, DoctorTarget::All)
+        .expect_err("cloud doctor must hit LUSOR_API_URL validation");
+    assert_eq!(cloud_err.code, "bad_request");
+}
+
+#[test]
+fn mcp_screenshot_defaults_to_bytes_only_and_emits_image_block() {
+    use crate::backend::finalize_screenshot_output;
+    use crate::output::encode_base64;
+
+    let defaults = GlobalOptions::default();
+
+    let (_, cmd_default) =
+        parse_mcp_tool_call("phone_screenshot", &json!({}), &defaults).expect("default screenshot");
+    assert_eq!(
+        cmd_default,
+        Command::Screenshot {
+            path: None,
+            base64: true
+        }
+    );
+
+    let (_, cmd_b64) =
+        parse_mcp_tool_call("phone_screenshot", &json!({ "base64": true }), &defaults)
+            .expect("base64: true allowed");
+    assert_eq!(
+        cmd_b64,
+        Command::Screenshot {
+            path: None,
+            base64: true
+        }
+    );
+
+    for bad_args in [
+        json!({ "path": "shot.png" }),
+        json!({ "path": "/tmp/shot.png" }),
+        json!({ "path": "" }),
+        json!({ "base64": false }),
+    ] {
+        let err = parse_mcp_tool_call("phone_screenshot", &bad_args, &defaults)
+            .expect_err(&format!("expected bytes-only rejection for {bad_args}"));
+        assert_eq!(err.code, "screenshot_path_disabled");
+    }
+
+    let png = vec![
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, b'I', b'D', b'A', b'T', 0x08, 0xd7, 0x63, 0xf8,
+        0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00,
+        0x00, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+    ];
+    let expected_b64 = encode_base64(&png);
+
+    let png_clone = png.clone();
+    let exec = |_g: &GlobalOptions, cmd: &Command| match cmd {
+        Command::Screenshot { path, base64 } => {
+            assert!(path.is_none(), "bytes-only MCP must pass path=None");
+            assert!(*base64, "bytes-only MCP must pass base64=true");
+            finalize_screenshot_output(&png_clone, None, true)
+        }
+        other => panic!("unexpected command: {other:?}"),
+    };
+
+    let req = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"phone_screenshot","arguments":{}}}"#;
+    let reply = handle_jsonrpc_line(req, &defaults, &exec).expect("reply");
+    assert_ne!(reply.pointer("/result/isError"), Some(&json!(true)));
+    assert_eq!(
+        reply.pointer("/result/structuredContent/base64"),
+        Some(&json!(expected_b64))
+    );
+    assert!(reply.pointer("/result/structuredContent/path").is_none());
+    let content = reply
+        .pointer("/result/content")
+        .and_then(Value::as_array)
+        .expect("content array");
+    assert_eq!(content.len(), 2, "expected text + image content blocks");
+    assert_eq!(content[1]["type"], json!("image"));
+    assert_eq!(content[1]["mimeType"], json!("image/png"));
+    assert_eq!(content[1]["data"], json!(expected_b64));
+
+    let forbidden_dir_req = r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"phone_screenshot","arguments":{"screenshotDir":"/tmp"}}}"#;
+    let forbidden_reply = handle_jsonrpc_line(forbidden_dir_req, &defaults, &exec).expect("reply");
+    assert_eq!(forbidden_reply["error"]["code"], json!(-32602));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn mcp_screenshot_dir_confines_paths_and_uses_exclusive_create() {
+    use crate::backend::finalize_screenshot_output;
+    use crate::mcp::{
+        handle_jsonrpc_line_with_screenshot_dir, resolve_mcp_screenshot_dir,
+        validate_mcp_screenshot_dir, MCP_SCREENSHOT_DIR_ENV,
+    };
+    use crate::output::encode_base64;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let root_tmp = tempfile::tempdir().expect("screenshot root");
+    let root = validate_mcp_screenshot_dir(root_tmp.path()).expect("canonical root");
+    let root_str = root.to_string_lossy().into_owned();
+
+    assert_eq!(
+        parse_args(&s(&["mcp", "--screenshot-dir", &root_str]))
+            .expect("stdio --screenshot-dir")
+            .command,
+        Command::Mcp(McpAction::Stdio {
+            screenshot_dir: Some(root_str.clone()),
+        })
+    );
+    assert_eq!(
+        parse_args(&s(&[
+            "mcp",
+            "--http",
+            "127.0.0.1:0",
+            "--screenshot-dir",
+            &root_str
+        ]))
+        .expect("http --screenshot-dir")
+        .command,
+        Command::Mcp(McpAction::Http {
+            bind: "127.0.0.1:0".to_string(),
+            bearer_token_env: None,
+            screenshot_dir: Some(root_str.clone()),
+        })
+    );
+
+    let missing = root.join("does-not-exist");
+    assert_eq!(
+        validate_mcp_screenshot_dir(&missing)
+            .expect_err("missing dir must fail closed")
+            .code,
+        "invalid_screenshot_dir"
+    );
+    let regular_file = root.join("not-a-dir.txt");
+    std::fs::write(&regular_file, b"hello").expect("write file");
+    assert_eq!(
+        validate_mcp_screenshot_dir(&regular_file)
+            .expect_err("file as screenshot-dir must fail closed")
+            .code,
+        "invalid_screenshot_dir"
+    );
+    std::fs::remove_file(&regular_file).expect("cleanup");
+
+    {
+        let _env_guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _env = ScopedEnvVar::set(MCP_SCREENSHOT_DIR_ENV, &root_str);
+        assert_eq!(
+            resolve_mcp_screenshot_dir(None).expect("env resolution"),
+            Some(root.clone())
+        );
+    }
+
+    let png = vec![
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, b'I', b'D', b'A', b'T', 0x08, 0xd7, 0x63, 0xf8,
+        0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00,
+        0x00, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+    ];
+    let expected_b64 = encode_base64(&png);
+    let defaults = GlobalOptions::default();
+    let exec_calls = AtomicUsize::new(0);
+    let png_clone = png.clone();
+    let exec = |_g: &GlobalOptions, cmd: &Command| match cmd {
+        Command::Screenshot { path, base64 } => {
+            exec_calls.fetch_add(1, Ordering::SeqCst);
+            assert!(path.is_none());
+            assert!(*base64);
+            finalize_screenshot_output(&png_clone, None, true)
+        }
+        other => panic!("unexpected command: {other:?}"),
+    };
+
+    let req1 = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"phone_screenshot","arguments":{"path":"shot.png"}}}"#;
+    let r1 = handle_jsonrpc_line_with_screenshot_dir(req1, &defaults, Some(&root), &exec)
+        .expect("reply 1");
+    assert_ne!(r1.pointer("/result/isError"), Some(&json!(true)));
+    let shot_path = root.join("shot.png");
+    assert_eq!(std::fs::read(&shot_path).expect("read shot"), png);
+    assert_eq!(
+        r1.pointer("/result/structuredContent/path"),
+        Some(&json!(shot_path.display().to_string()))
+    );
+    assert!(r1.pointer("/result/structuredContent/base64").is_none());
+    assert_eq!(
+        r1.pointer("/result/content")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&shot_path)
+            .expect("meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "exclusive screenshot file must be 0600");
+    }
+
+    let existing_path = root.join("existing.png");
+    std::fs::write(&existing_path, b"DO_NOT_OVERWRITE").expect("write existing");
+    let req_overwrite = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"phone_screenshot","arguments":{"path":"existing.png"}}}"#;
+    let r_ow =
+        handle_jsonrpc_line_with_screenshot_dir(req_overwrite, &defaults, Some(&root), &exec)
+            .expect("reply overwrite");
+    assert_eq!(r_ow.pointer("/result/isError"), Some(&json!(true)));
+    assert_eq!(
+        r_ow.pointer("/result/structuredContent/code"),
+        Some(&json!("already_exists"))
+    );
+    assert_eq!(
+        std::fs::read(&existing_path).expect("read existing"),
+        b"DO_NOT_OVERWRITE"
+    );
+
+    let req_nested = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"phone_screenshot","arguments":{"path":"nested/shot2.png","base64":true}}}"#;
+    let r_nested =
+        handle_jsonrpc_line_with_screenshot_dir(req_nested, &defaults, Some(&root), &exec)
+            .expect("reply nested");
+    assert_ne!(r_nested.pointer("/result/isError"), Some(&json!(true)));
+    assert_eq!(
+        std::fs::read(root.join("nested").join("shot2.png")).expect("read nested"),
+        png
+    );
+    assert_eq!(
+        r_nested.pointer("/result/content/1/type"),
+        Some(&json!("image"))
+    );
+    assert_eq!(
+        r_nested.pointer("/result/content/1/data"),
+        Some(&json!(expected_b64))
+    );
+
+    let req_auto = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"phone_screenshot","arguments":{"base64":false}}}"#;
+    let r_auto = handle_jsonrpc_line_with_screenshot_dir(req_auto, &defaults, Some(&root), &exec)
+        .expect("reply auto");
+    assert_ne!(r_auto.pointer("/result/isError"), Some(&json!(true)));
+    let auto_path_str = r_auto
+        .pointer("/result/structuredContent/path")
+        .and_then(Value::as_str)
+        .expect("auto path");
+    let auto_path = std::path::Path::new(auto_path_str);
+    assert!(auto_path.starts_with(&root));
+    assert_eq!(std::fs::read(auto_path).expect("read auto"), png);
+
+    let calls_before_bad = exec_calls.load(Ordering::SeqCst);
+    for bad in [
+        "../escape.png",
+        "sub/../../escape.png",
+        "/tmp/abs.png",
+        "C:drive.png",
+        ".",
+        "./shot.png",
+        "sub/.",
+        "sub/",
+        "sub//shot.png",
+        "bad\0name.png",
+    ] {
+        let req_bad = json!({
+            "jsonrpc": "2.0",
+            "id": 50,
+            "method": "tools/call",
+            "params": { "name": "phone_screenshot", "arguments": { "path": bad } }
+        })
+        .to_string();
+        let r_bad =
+            handle_jsonrpc_line_with_screenshot_dir(&req_bad, &defaults, Some(&root), &exec)
+                .expect("bad path reply");
+        assert_eq!(
+            r_bad.pointer("/result/isError"),
+            Some(&json!(true)),
+            "expected rejection for path {bad:?}: {r_bad}"
+        );
+        assert_eq!(
+            r_bad.pointer("/result/structuredContent/code"),
+            Some(&json!("unsafe_path")),
+            "expected unsafe_path for {bad:?}: {r_bad}"
+        );
+    }
+    assert_eq!(
+        exec_calls.load(Ordering::SeqCst),
+        calls_before_bad,
+        "bad screenshot paths must be rejected before invoking executor"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let outside_tmp = tempfile::tempdir().expect("outside dir");
+        let outside_file = outside_tmp.path().join("outside.png");
+        std::fs::write(&outside_file, b"OUTSIDE_SENTINEL").expect("write outside");
+
+        let link_file = root.join("link.png");
+        symlink(&outside_file, &link_file).expect("symlink file");
+        let req_link = r#"{"jsonrpc":"2.0","id":60,"method":"tools/call","params":{"name":"phone_screenshot","arguments":{"path":"link.png"}}}"#;
+        let r_link =
+            handle_jsonrpc_line_with_screenshot_dir(req_link, &defaults, Some(&root), &exec)
+                .expect("symlink leaf reply");
+        assert_eq!(r_link.pointer("/result/isError"), Some(&json!(true)));
+        assert_eq!(
+            r_link.pointer("/result/structuredContent/code"),
+            Some(&json!("unsafe_path"))
+        );
+        assert_eq!(
+            std::fs::read(&outside_file).expect("read outside"),
+            b"OUTSIDE_SENTINEL"
+        );
+
+        let link_dir = root.join("symdir");
+        symlink(outside_tmp.path(), &link_dir).expect("symlink dir");
+        let req_link_dir = r#"{"jsonrpc":"2.0","id":61,"method":"tools/call","params":{"name":"phone_screenshot","arguments":{"path":"symdir/escape.png"}}}"#;
+        let r_link_dir =
+            handle_jsonrpc_line_with_screenshot_dir(req_link_dir, &defaults, Some(&root), &exec)
+                .expect("symlink dir reply");
+        assert_eq!(r_link_dir.pointer("/result/isError"), Some(&json!(true)));
+        assert_eq!(
+            r_link_dir.pointer("/result/structuredContent/code"),
+            Some(&json!("unsafe_path"))
+        );
+        assert!(!outside_tmp.path().join("escape.png").exists());
+    }
+}
+
+#[test]
+fn mcp_tools_list_reflects_local_cloud_mode_and_screenshot_dir() {
+    use crate::mcp::{
+        handle_jsonrpc_line_with_screenshot_dir, mcp_tool_definitions_for,
+        mcp_tool_definitions_with_options,
+    };
+
+    let local_defaults = GlobalOptions::default();
+    let cloud_defaults = GlobalOptions {
+        cloud: true,
+        ..GlobalOptions::default()
+    };
+
+    let local_tools = mcp_tool_definitions_for(&local_defaults);
+    assert_eq!(local_tools.len(), 16);
+    for tool in &local_tools {
+        assert!(
+            tool["inputSchema"]["properties"].get("cloud").is_none(),
+            "local tool {} must omit per-call cloud argument",
+            tool["name"]
+        );
+    }
+    let local_doctor = local_tools
+        .iter()
+        .find(|t| t["name"] == "phone_doctor")
+        .expect("local phone_doctor");
+    assert_eq!(
+        local_doctor["inputSchema"]["properties"]["target"]["enum"],
+        json!(["all", "ios", "android", "macos"])
+    );
+    let local_shot = local_tools
+        .iter()
+        .find(|t| t["name"] == "phone_screenshot")
+        .expect("local phone_screenshot");
+    assert!(local_shot["inputSchema"]["properties"]
+        .get("path")
+        .is_none());
+    assert!(local_shot["inputSchema"]["properties"]
+        .get("base64")
+        .is_none());
+
+    let tmp_dir = tempfile::tempdir().expect("tempdir");
+    let local_dir_tools = mcp_tool_definitions_with_options(&local_defaults, Some(tmp_dir.path()));
+    let dir_shot = local_dir_tools
+        .iter()
+        .find(|t| t["name"] == "phone_screenshot")
+        .expect("dir phone_screenshot");
+    assert!(dir_shot["inputSchema"]["properties"].get("path").is_some());
+    assert!(dir_shot["inputSchema"]["properties"]
+        .get("base64")
+        .is_some());
+
+    let cloud_tools = mcp_tool_definitions_for(&cloud_defaults);
+    assert_eq!(cloud_tools.len(), 16);
+    for tool in &cloud_tools {
+        assert!(
+            tool["inputSchema"]["properties"].get("cloud").is_none(),
+            "cloud tool {} must omit per-call cloud argument",
+            tool["name"]
+        );
+        assert!(
+            tool["inputSchema"]["properties"].get("ios_host").is_none(),
+            "cloud tool {} must omit local ios_host argument",
+            tool["name"]
+        );
+    }
+    let cloud_doctor = cloud_tools
+        .iter()
+        .find(|t| t["name"] == "phone_doctor")
+        .expect("cloud phone_doctor");
+    assert_eq!(
+        cloud_doctor["inputSchema"]["properties"]["target"]["enum"],
+        json!(["cloud", "all"])
+    );
+
+    let noop = |_g: &GlobalOptions, _c: &Command| Ok(CommandOutput::ok("ok", json!({})));
+    let list_req = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    let cloud_list = handle_jsonrpc_line_with_screenshot_dir(
+        list_req,
+        &cloud_defaults,
+        Some(tmp_dir.path()),
+        &noop,
+    )
+    .expect("cloud tools/list");
+    let tools = cloud_list["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+    let shot = tools
+        .iter()
+        .find(|t| t["name"] == "phone_screenshot")
+        .expect("shot");
+    assert!(shot["inputSchema"]["properties"].get("path").is_some());
+    let doc = tools
+        .iter()
+        .find(|t| t["name"] == "phone_doctor")
+        .expect("doc");
+    assert_eq!(
+        doc["inputSchema"]["properties"]["target"]["enum"],
+        json!(["cloud", "all"])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[allow(clippy::too_many_lines)]
+fn mcp_screenshot_root_fd_confinement_survives_rename_symlink_swap_and_cleanup() {
+    use crate::backend::finalize_screenshot_output;
+    use crate::mcp::{
+        handle_jsonrpc_line_with_screenshot_root, open_exclusive_leaf_unix,
+        write_file_and_cleanup_on_error_at, write_mcp_screenshot_exclusive, McpScreenshotRoot,
+    };
+    use std::ffi::OsStr;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let base = tempfile::tempdir().expect("base tempdir");
+    let orig_dir = base.path().join("screenshots");
+    let moved_dir = base.path().join("screenshots-moved");
+    let outside_dir = base.path().join("outside");
+    std::fs::create_dir(&orig_dir).expect("create orig dir");
+    std::fs::create_dir(&outside_dir).expect("create outside dir");
+
+    let opened_root = McpScreenshotRoot::open(&orig_dir).expect("open startup root");
+
+    std::fs::rename(&orig_dir, &moved_dir).expect("rename original root");
+    symlink(&outside_dir, &orig_dir).expect("swap original root path with outside symlink");
+
+    let png = vec![
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, b'I', b'D', b'A', b'T', 0x08, 0xd7, 0x63, 0xf8,
+        0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00,
+        0x00, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+    ];
+    let defaults = GlobalOptions::default();
+    let exec_calls = AtomicUsize::new(0);
+    let png_clone = png.clone();
+    let exec = |_g: &GlobalOptions, cmd: &Command| match cmd {
+        Command::Screenshot { path, base64 } => {
+            exec_calls.fetch_add(1, Ordering::SeqCst);
+            assert!(path.is_none());
+            assert!(*base64);
+            finalize_screenshot_output(&png_clone, None, true)
+        }
+        other => panic!("unexpected command: {other:?}"),
+    };
+
+    let req_nested = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"phone_screenshot","arguments":{"path":"nested/shot.png"}}}"#;
+    let r_nested =
+        handle_jsonrpc_line_with_screenshot_root(req_nested, &defaults, Some(&opened_root), &exec)
+            .expect("nested reply");
+    assert_ne!(r_nested.pointer("/result/isError"), Some(&json!(true)));
+    let moved_nested_file = moved_dir.join("nested").join("shot.png");
+    assert_eq!(std::fs::read(&moved_nested_file).expect("read moved"), png);
+    assert!(!outside_dir.join("nested").exists());
+    assert_eq!(
+        std::fs::metadata(moved_dir.join("nested"))
+            .expect("nested dir meta")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::metadata(&moved_nested_file)
+            .expect("nested file meta")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+
+    let req_auto = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"phone_screenshot","arguments":{"base64":false}}}"#;
+    let r_auto =
+        handle_jsonrpc_line_with_screenshot_root(req_auto, &defaults, Some(&opened_root), &exec)
+            .expect("auto reply");
+    assert_ne!(r_auto.pointer("/result/isError"), Some(&json!(true)));
+    let auto_name = std::path::Path::new(
+        r_auto
+            .pointer("/result/structuredContent/path")
+            .and_then(Value::as_str)
+            .expect("auto path"),
+    )
+    .file_name()
+    .expect("auto file name")
+    .to_os_string();
+    assert_eq!(
+        std::fs::read(moved_dir.join(&auto_name)).expect("read moved auto"),
+        png
+    );
+    assert_eq!(
+        std::fs::read_dir(&outside_dir)
+            .expect("read outside")
+            .count(),
+        0,
+        "symlink-swapped path must receive zero writes"
+    );
+
+    let overwrite_err =
+        write_mcp_screenshot_exclusive(&opened_root, Some("nested/shot.png"), b"OVERWRITE")
+            .expect_err("existing file must be rejected");
+    assert_eq!(overwrite_err.code, "already_exists");
+    assert_eq!(std::fs::read(&moved_nested_file).expect("unchanged"), png);
+
+    let outside_target = outside_dir.join("outside-target.png");
+    std::fs::write(&outside_target, b"OUTSIDE_KEEP").expect("write outside target");
+    symlink(&outside_dir, moved_dir.join("sym_sub")).expect("symlink intermediate dir");
+    symlink(&outside_target, moved_dir.join("sym_leaf.png")).expect("symlink leaf");
+
+    let calls_before_symlinks = exec_calls.load(Ordering::SeqCst);
+    for sym_path in ["sym_sub/escape.png", "sym_leaf.png"] {
+        let direct_err = write_mcp_screenshot_exclusive(&opened_root, Some(sym_path), &png)
+            .expect_err("direct symlink write must fail");
+        assert_eq!(direct_err.code, "unsafe_path");
+
+        let req_sym = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "phone_screenshot", "arguments": { "path": sym_path } }
+        })
+        .to_string();
+        let r_sym = handle_jsonrpc_line_with_screenshot_root(
+            &req_sym,
+            &defaults,
+            Some(&opened_root),
+            &exec,
+        )
+        .expect("symlink reply");
+        assert_eq!(r_sym.pointer("/result/isError"), Some(&json!(true)));
+        assert_eq!(
+            r_sym.pointer("/result/structuredContent/code"),
+            Some(&json!("unsafe_path"))
+        );
+    }
+    assert_eq!(
+        exec_calls.load(Ordering::SeqCst),
+        calls_before_symlinks,
+        "symlink paths must fail preflight before executor runs"
+    );
+    assert!(!outside_dir.join("escape.png").exists());
+    assert_eq!(
+        std::fs::read(&outside_target).expect("outside target untouched"),
+        b"OUTSIDE_KEEP"
+    );
+
+    let outside_decoy = outside_dir.join("cleanup.png");
+    std::fs::write(&outside_decoy, b"DECOY_KEEP").expect("write outside decoy");
+    let leaf = OsStr::new("cleanup.png");
+    let display_path = orig_dir.join(leaf);
+    let file = open_exclusive_leaf_unix(opened_root.dir_fd(), leaf, &display_path)
+        .expect("create cleanup test leaf");
+    assert!(moved_dir.join(leaf).exists());
+
+    let cleanup_err =
+        write_file_and_cleanup_on_error_at(opened_root.dir_fd(), leaf, &display_path, file, |_| {
+            Err(std::io::Error::other("simulated write failure"))
+        })
+        .expect_err("simulated write failure must return error");
+    assert_eq!(cleanup_err.code, "io_error");
+    assert!(
+        !moved_dir.join(leaf).exists(),
+        "unlinkat must remove the newly created file inside the anchored directory"
+    );
+    assert_eq!(
+        std::fs::read(&outside_decoy).expect("outside decoy untouched"),
+        b"DECOY_KEEP"
     );
 }

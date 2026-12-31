@@ -2,6 +2,17 @@
 
 Full release notes are on [GitHub Releases](https://github.com/lusor-ai/phone-cli/releases).
 
+## 0.7.5 (2026-12-31)
+
+### Changed
+
+- **Hermes Agent plugin guide and manifest.** Updated `integrations/hermes/README.md` and bumped `integrations/hermes/plugin.json` to `0.7.5`, dropping the unpinned skill install step, documenting pinned `v0.7.5` source builds and `&&`-chained hardcoded SHA-256 release verification, and clarifying MIT/`NOTICE` licensing, first-run local iOS 27+ DDI and Apple TSS network contacts, Direct ADB `~/.android/adbkey` creation, screenshot and accessibility model exposure, and operator-locked local versus cloud routing.
+
+### Fixed
+
+- **Operator-locked local and cloud MCP routing.** Locked `phone mcp` (local) and `phone mcp --cloud` across every MCP tool including `phone_doctor`, rejecting conflicting per-call `cloud` booleans and `phone_doctor` targets with `mode_locked`, updating mode-aware `tools/list` schemas, and ensuring saved logins (`LUSOR_API_KEY` or `~/.lusor/config.json`) never turn local use into cloud use.
+- **Bytes-only MCP screenshots and fd-anchored `--screenshot-dir` confinement.** Changed MCP `phone_screenshot` to return inline PNG image bytes only by default (rejecting `path` and `base64: false` with `screenshot_path_disabled`), and added opt-in operator `--screenshot-dir <dir>` (`PHONE_CLI_MCP_SCREENSHOT_DIR`) with Unix directory-descriptor traversal (`openat`/`mkdirat`/`unlinkat`), `O_CREAT|O_EXCL|O_NOFOLLOW` `0600` exclusive file creation, and path-based exclusive confinement on non-Unix hosts.
+
 ## 0.7.4 (2026-12-31)
 
 ### Added
