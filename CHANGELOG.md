@@ -2,6 +2,22 @@
 
 Full release notes are on [GitHub Releases](https://github.com/lusor-ai/phone-cli/releases).
 
+## 0.7.6 (2026-12-31)
+
+### Added
+
+- **Prebuilt Windows x64 release binaries (`x86_64-pc-windows-msvc.zip`).** Enabled prebuilt `win32-x64` downloads in `bin/phone.js` (bundling `phone.exe` and `android-engine/classes.dex` with PowerShell `Expand-Archive` and `SHA256SUMS.txt` verification) so `npx -y phone-cli` works out of the box on Windows x64 (Reported by [@Prabhat1702002](https://github.com/Prabhat1702002), fixes [#52](https://github.com/lusor-ai/phone-cli/issues/52)).
+- **iOS snapshot occlusion hints (`[occluded by eN]`).** Extended zero-I/O occlusion annotations to clear opaque iOS bars and overlays (`Toolbar`, `NavigationBar`, `TabBar`, `Alert`, `Sheet`, `Keyboard`, and interactive controls) while excluding transparent containers and keeping `tap` fast and non-blocking ([#58](https://github.com/lusor-ai/phone-cli/pull/58) by [@deepanshu1422](https://github.com/deepanshu1422), reported by [@rohitsux](https://github.com/rohitsux) and [@Christopher4113](https://github.com/Christopher4113), fixes [#50](https://github.com/lusor-ai/phone-cli/issues/50)).
+
+### Fixed
+
+- **Windows 1 MiB stack-overflow crash in `phone doctor` and `phone doctor ios`.** Heap-boxed large async tunnel and RSD futures across `lusor-ios-native` and `phone-cli` so `phone doctor` no longer overflows Windows's 1 MiB main-thread stack (`0xC00000FD`), backed by 1 MiB thread-stack regression tests and zero `clippy::large_stack_frames` warnings (Reported by [@Sameer200506](https://github.com/Sameer200506) and [@InfernoTJ](https://github.com/InfernoTJ), fixes [#51](https://github.com/lusor-ai/phone-cli/issues/51)).
+- **Cold one-shot iOS 27 touch readiness wait.** Waited up to 500 ms after the first video packet (capped at 1 s if no video arrives) on brand-new or restarted native iOS 27 display streams before dispatching HID input, adding zero wait on already-live warm daemon or post-read streams ([#59](https://github.com/lusor-ai/phone-cli/pull/59) by [@deepanshu1422](https://github.com/deepanshu1422)).
+- **iOS hybrid vision ref continuity.** Excluded untargeted top status-bar vision detections (such as clock ticks) and tolerated minor unrelated OCR churn when native accessibility anchors and the targeted vision control remain unchanged, while keeping `stale_ref` protection for replaced icons, target changes, and material visual drift (Reported by [@NoureddinBakir](https://github.com/NoureddinBakir), fixes [#63](https://github.com/lusor-ai/phone-cli/issues/63)).
+- **Warm daemon routing for `phone map record`.** Reused the active warm daemon session in `phone map record` via backwards-compatible `include_raw_screen`/`rawScreen` wire fields so recording no longer collides with Android's exclusive `UiAutomation` slot (`uiautomator dump exit 137`) (Reported by [@govindsain13](https://github.com/govindsain13), fixes [#54](https://github.com/lusor-ai/phone-cli/issues/54)).
+- **Android occlusion false positives on pass-through containers and sibling edges.** Skipped non-interactive Android pass-through layout containers (`*Layout`, `*ViewGroup`, `*ScrollView`, `*RecyclerView`, `*ViewPager*`) and switched point containment to strict interior bounds so adjacent sibling controls no longer flag false occlusion (Reported by [@BibekPathak](https://github.com/BibekPathak) and [@rishavnaskar](https://github.com/rishavnaskar), fixes [#60](https://github.com/lusor-ai/phone-cli/issues/60)).
+- **iOS multiline text view editing classification.** Recognized `XCUIElementTypeTextView` as editable in `lusor-format` ([lusor-ai/lusor#237](https://github.com/lusor-ai/lusor/pull/237) by [@cayde-6](https://github.com/cayde-6)).
+
 ## 0.7.5 (2026-12-31)
 
 ### Changed

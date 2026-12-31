@@ -19,7 +19,7 @@ This exposes the same 15 local MCP tools as `phone mcp`:
 | macOS arm64 | Yes | Real iPhones (iOS 27+ over USB, Wi-Fi, or Tailscale), Xcode Simulators and pre-iOS 27 devices through WebDriverAgent, Android phones and emulators through `adb`, local `vphone-cli` guests, and macOS desktop apps |
 | macOS x64 | Yes | Same as macOS arm64 |
 | Linux x64 | Yes | Android phones and emulators through `adb`, real iPhones over USB or Wi-Fi, and local `vphone-cli` guests |
-| Windows | Not yet | `phone-cli` does not publish a prebuilt Windows binary yet; build from source with Rust or use the hosted remote MCP at `https://mcp.phone-cli.dev/mcp` |
+| Windows | Not yet | The `.mcpb` bundle currently packages macOS and Linux binaries only; on Windows x64, run `npx -y phone-cli mcp` (or `npm install -g phone-cli`) with the prebuilt Windows x64 binary, or use the hosted remote MCP at `https://mcp.phone-cli.dev/mcp` |
 
 ## Install
 

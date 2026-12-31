@@ -11,7 +11,7 @@ const RAW_VERSION_OVERRIDE =
   process.env.PHONE_CLI_VERSION && process.env.PHONE_CLI_VERSION.trim();
 const RAW_BASE_URL_OVERRIDE =
   process.env.PHONE_CLI_BASE_URL && process.env.PHONE_CLI_BASE_URL.trim();
-const DEFAULT_BINARY_VERSION = "0.7.5";
+const DEFAULT_BINARY_VERSION = "0.7.6";
 const VERSION = RAW_VERSION_OVERRIDE || DEFAULT_BINARY_VERSION;
 const REPO_BASE =
   RAW_BASE_URL_OVERRIDE ||
@@ -51,7 +51,7 @@ const TARGET_MAP = {
     triple: "x86_64-pc-windows-msvc",
     ext: "zip",
     bin: "phone.exe",
-    prebuilt: false,
+    prebuilt: true,
   },
 };
 
@@ -266,7 +266,7 @@ async function ensureDownloadedBinary(target) {
   const tag = VERSION.startsWith("v") ? VERSION : `v${VERSION}`;
   if (!target.prebuilt && !HAS_CUSTOM_RELEASE_OVERRIDE) {
     throw new Error(
-      `No prebuilt ${tag} binary archive is published for ${target.key} (${target.triple}). Build from source with Rust:\n  ${SOURCE_BUILD_CMD}\nThen run the binary directly or set PHONE_CLI_BIN to its path.`,
+      `No prebuilt ${tag} binary archive is published for ${target.key} (${target.triple}). Build from source with Rust:\n  ${SOURCE_BUILD_CMD}\nThen run the binary directly or set PHONE_CLI_BIN to its path, or run \`npx -y lusor-ai\` as a Node.js alternative.`,
     );
   }
   const archiveName = `phone-cli-${tag}-${target.triple}.${target.ext}`;

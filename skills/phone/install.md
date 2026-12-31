@@ -4,7 +4,7 @@ This guide covers installing `phone-cli`, platform prerequisites on macOS, Linux
 
 ## Install phone-cli
 
-Start with one of the working public install routes (Node.js 22 or newer for `npx` and `npm`, or direct macOS and Linux release archives from `https://github.com/lusor-ai/phone-cli/releases`):
+Start with one of the working public install routes (Node.js 22 or newer for `npx` and `npm`, or direct macOS, Linux, and Windows release archives from `https://github.com/lusor-ai/phone-cli/releases`):
 
 ```bash
 # Run without a global install (public npm)
@@ -19,12 +19,12 @@ curl -fsSL https://raw.githubusercontent.com/lusor-ai/phone-cli/main/install.sh 
 phone --version
 ```
 
-Both `phone` and `phone-cli` invoke the same binary. You can also download the prebuilt macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`) or Linux (`x86_64-unknown-linux-gnu`) archive directly from `https://github.com/lusor-ai/phone-cli/releases`. On Linux (`arm64`) or Windows, build from source with Rust (`cd crates && cargo build --release -p phone-cli` from `https://github.com/lusor-ai/phone-cli`).
+Both `phone` and `phone-cli` invoke the same binary. You can also download the prebuilt macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`), Linux (`x86_64-unknown-linux-gnu`), or Windows (`x86_64-pc-windows-msvc`) archive directly from `https://github.com/lusor-ai/phone-cli/releases`. On Linux (`arm64`), build from source with Rust (`cd crates && cargo build --release -p phone-cli` from `https://github.com/lusor-ai/phone-cli`).
 
 Current distribution caveats:
 
 - **Homebrew tap:** `lusor-ai/tap/phone-cli` is private for now, so `brew install lusor-ai/tap/phone-cli` is not publicly available yet. Use `npx -y phone-cli`, `npm install -g phone-cli`, `install.sh`, or the GitHub Releases archives above.
-- **Linux `arm64` and Windows:** Prebuilt `v0.6.0` GitHub Release archives ship for macOS (`arm64`, `x64`) and Linux (`x64`). Build from source with Rust on Linux (`arm64`) and Windows until those release archives ship.
+- **Linux `arm64`:** Prebuilt `v0.7.6` GitHub Release archives ship for macOS (`arm64`, `x64`), Linux (`x64`), and Windows (`x64`). Build from source with Rust on Linux (`arm64`).
 
 Native zero-Xcode iOS 27+ control is built directly into the single `phone` binary with no separate driver install required (`PHONE_IOS_DRIVER_BIN` remains available as an optional override). On Apple Silicon Macs, `phone devices` also auto-discovers running `vphone-cli` 3.x VMs from `~/.vphone/machines/*/vphone.sock` (or connects via `--vphone-sock <path>` or loopback `--vphone-url http://127.0.0.1:<port>`) with Full SIP enabled and zero Xcode. On macOS, `phone wda setup` and `phone wda start` (or `--simulator`) automatically configure and launch Lusor's `apps/ios-wda` runner for pre-iOS 27 iPhones and booted Simulators using built-in `usbmuxd` port forwarding; `--wda-url <url>` connects to Lusor's `apps/ios-wda` runner (which exposes `/state` and `/inputs/launch`, not stock Appium WebDriverAgent) over an isolated tunnel, USB `iproxy`, or Simulator. Over `adb`, `phone devices` and `phone doctor` also detect Android TV, Fire TV, and Wear OS form factors automatically.
 
@@ -73,9 +73,9 @@ Log out and back in if you just added your user to `plugdev`, then reconnect the
 
 ### Windows
 
-Prebuilt Windows binaries are not yet included in the `v0.6.0` GitHub Release archives; the prerequisites below apply when building from source or once Windows release archives ship.
+Prebuilt Windows `x64` binaries (`x86_64-pc-windows-msvc.zip`) ship in `v0.7.6` GitHub Releases and install automatically via `npm install -g phone-cli` or `npx -y phone-cli`.
 
-- **Runtime:** Node.js 22 or newer (for npm/npx once Windows release archives ship).
+- **Runtime:** Node.js 22 or newer (for npm/npx).
 - **iPhone (iOS 27+):** Native iOS 27+ control is built directly into the single `phone` binary (with optional `PHONE_IOS_DRIVER_BIN` override). Install **Apple Devices** from the Microsoft Store (or Apple Mobile Device Support via iTunes for Windows) so Windows runs the Apple Mobile Device Service for USB discovery. Wi-Fi and Tailscale connections work over standard network access once paired.
 - **Android:** Install Android Platform Tools and add `platform-tools` to your `PATH`:
 
