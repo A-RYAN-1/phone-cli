@@ -234,7 +234,7 @@ function parseExpectedSha256(checksumsText, archiveName) {
 
 function extractArchive(archivePath, destDir, ext) {
   if (ext === "tar.gz") {
-    const res = spawnSync("tar", ["-xzf", archivePath, "-C", destDir], {
+    const res = spawnSync("tar", ["--no-same-owner", "-xzf", archivePath, "-C", destDir], {
       stdio: "pipe",
       encoding: "utf8",
     });
