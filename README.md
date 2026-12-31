@@ -45,6 +45,8 @@ phone snapshot
 
 You can also run without installing globally via `npx -y phone-cli devices`. Global installation provides both the `phone` binary and the `phone-cli` alias.
 
+**Fast repeat calls.** Per-command `npx phone-cli` adds roughly 3.5 s of package resolution on every invocation, which can miss auto-hiding overlays such as 2 to 3 s video player controls. Install globally with `npm install -g phone-cli` (about 12 ms binary startup) and run `phone daemon start` with `--daemon` (or `PHONE_CLI_DAEMON=1`) to keep device sessions warm (about 500 ms snapshots).
+
 Prebuilt npm and GitHub Release binaries ship for macOS (`arm64`, `x64`) and Linux (`x64`). Windows and Linux (`arm64`) require building from source with Rust (`git clone https://github.com/lusor-ai/phone-cli && cd phone-cli/crates && cargo build --release -p phone-cli`).
 
 ## Included in v0.7.3
