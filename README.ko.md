@@ -30,7 +30,7 @@
 **한국어** | 
 [Português](https://zdoc.app/pt/lusor-ai/phone-cli) | 
 [Русский](https://zdoc.app/ru/lusor-ai/phone-cli) | 
-[中文](https://zdoc.app/zh/lusor-ai/phone-cli)
+[简体中文](README.zh-CN.md)
 
 `phone-cli`는 코딩 에이전트가 실제 iPhone, Android 폰, 에뮬레이터, 시뮬레이터, 선택적 클라우드 폰을 제어할 수 있는 단일 CLI 도구이자 MCP 서버(stdio 및 루프백 Streamable HTTP)입니다. 로컬 모드는 Lusor 계정, 모델 API 키, 텔레메트리 없이 사용자의 머신에서 바로 실행됩니다.
 

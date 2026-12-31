@@ -23,14 +23,14 @@ Let your agent control any phone.
 
 <!-- Keep these links. Translations will automatically update with the README. -->
 [Deutsch](https://zdoc.app/de/lusor-ai/phone-cli) | 
-[English](https://zdoc.app/en/lusor-ai/phone-cli) | 
+**English** | 
 [Español](https://zdoc.app/es/lusor-ai/phone-cli) | 
 [Français](https://zdoc.app/fr/lusor-ai/phone-cli) | 
 [日本語](https://zdoc.app/ja/lusor-ai/phone-cli) | 
 [한국어](README.ko.md) | 
 [Português](https://zdoc.app/pt/lusor-ai/phone-cli) | 
 [Русский](https://zdoc.app/ru/lusor-ai/phone-cli) | 
-[中文](https://zdoc.app/zh/lusor-ai/phone-cli)
+[简体中文](README.zh-CN.md)
 
 `phone-cli` gives coding agents a single command-line tool and MCP server (stdio and loopback Streamable HTTP) for real iPhones, Android phones, emulators, simulators, and optional cloud phones. Local mode runs directly on your machine with no Lusor account, no model API key, and no telemetry.
 
