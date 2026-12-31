@@ -2592,10 +2592,16 @@ impl Session {
     }
 
     /// HID acts only while the display stream is live, so a parked stream
-    /// restarts before sending input.
+    /// restarts before sending input, and input on a new stream waits until the
+    /// phone acts on it.
     async fn input_ready(&mut self) -> Result<()> {
         if self.stream.is_none() {
             Box::pin(self.restart_stream()).await?;
+        }
+        if let Some(st) = &self.stream
+            && !st.wait_input_live().await
+        {
+            log::warn!("display stream has sent no video yet; the phone may ignore this input");
         }
         Ok(())
     }
