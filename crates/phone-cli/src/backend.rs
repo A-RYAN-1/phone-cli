@@ -10,9 +10,10 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lusor_drivers::adb::{
-    android_keycode_for_name, android_keycode_for_press_key, android_permission_prompt_type_error,
-    classify_apple_device, validate_android_text, validate_open_url, validate_text, AdbClient,
-    AdbConnection, AdbDevice, AdbDeviceState, AdbError, DeviceOs as DriverDeviceOs, FormFactor,
+    android_keycode_for_name, android_keycode_for_press_key, android_media_session_dispatch_cmd,
+    android_permission_prompt_type_error, classify_apple_device, validate_android_text,
+    validate_open_url, validate_text, AdbClient, AdbConnection, AdbDevice, AdbDeviceState,
+    AdbError, DeviceOs as DriverDeviceOs, FormFactor,
 };
 use lusor_drivers::humanize::{
     plan_host_swipe_catch, plan_humanized_swipe, plan_humanized_tap, plan_humanized_type,
@@ -20,8 +21,9 @@ use lusor_drivers::humanize::{
     SwipeWaypoint, MAX_DEX_HUMANIZED_TYPE_CHARS, SWIPE_CATCH_MAX_DURATION_MS,
 };
 use lusor_drivers::interact::{
-    run_guarded_host_swipe_catch, FillDispatch, Frame, InteractBackend, InteractEngine,
-    InteractError, Point, RawScreen, SnapshotScreen, Target,
+    is_android_ime_element, is_chrome_or_ime_only_screen, run_guarded_host_swipe_catch,
+    FillDispatch, Frame, InteractBackend, InteractEngine, InteractError, Point, RawScreen,
+    SnapshotScreen, Target,
 };
 use lusor_drivers::uiautomator::{parse_uiautomator_snapshot, ScreenSize};
 use lusor_drivers::wda::{format_rect, WdaStatus};
@@ -836,7 +838,12 @@ impl InteractBackend for LocalAdbBackend {
     fn read_screen(&mut self) -> Result<RawScreen, String> {
         if let Some(dex) = self.ensure_dex() {
             match dex.snapshot() {
-                Ok(res) => return Ok(res.screen),
+                Ok(mut res) => {
+                    if res.screen.size.is_none() {
+                        res.screen.size = self.wm_size();
+                    }
+                    return Ok(res.screen);
+                }
                 Err(err) => {
                     let _ = self.drop_dex_on_transport_err(&err);
                 }
@@ -1223,7 +1230,7 @@ impl InteractBackend for LocalAdbBackend {
         } else {
             return Err("key requires a key name or keyCode".to_string());
         };
-        if code <= 1000 {
+        if code <= 1000 && android_media_session_dispatch_cmd(code).is_none() {
             if let Some(dex) = self.ensure_dex() {
                 match dex.press_key_code(code) {
                     Ok(_) => return Ok(()),
@@ -4562,11 +4569,30 @@ where
 
     let result = f(&mut engine, &mut session);
 
-    session.seq = engine.seq();
-    session.snapshot = engine.take_active_snapshot();
-    save_session(&sessions_dir, &session)?;
+    if sync_session_after_turn(&mut session, &mut engine, &result) {
+        save_session(&sessions_dir, &session)?;
+    }
 
     result
+}
+
+pub(crate) fn sync_session_after_turn<B: InteractBackend>(
+    session: &mut PersistedSession,
+    engine: &mut InteractEngine<B>,
+    result: &Result<CommandOutput, CliError>,
+) -> bool {
+    // INVARIANT: failed read-only/selector lookups that returned no fresh screen must not
+    // overwrite the caller's last persisted snapshot with an unseen transient read.
+    let should_persist = match result {
+        Ok(_) => true,
+        Err(err) => err.screen.is_some() || engine.active_snapshot().is_none(),
+    };
+    if !should_persist {
+        return false;
+    }
+    session.seq = engine.seq();
+    session.snapshot = engine.take_active_snapshot();
+    true
 }
 
 pub(crate) struct LocalEngineBackend {
@@ -5579,11 +5605,18 @@ fn unfocused_snapshot_warning<B: InteractBackend>(
     engine: &InteractEngine<B>,
 ) -> Option<&'static str> {
     let snap = engine.active_snapshot()?;
-    if !snap.elements.is_empty() && !snap.elements.iter().any(|el| el.focused == Some(true)) {
-        Some(UNFOCUSED_TYPE_WARNING)
-    } else {
-        None
+    let platform = engine.platform();
+    if is_chrome_or_ime_only_screen(platform, snap.app.as_deref(), &snap.elements) {
+        return None;
     }
+    if snap
+        .elements
+        .iter()
+        .any(|el| el.focused == Some(true) || is_android_ime_element(platform, el))
+    {
+        return None;
+    }
+    Some(UNFOCUSED_TYPE_WARNING)
 }
 
 fn execute_engine_type_with_point<B: InteractBackend>(

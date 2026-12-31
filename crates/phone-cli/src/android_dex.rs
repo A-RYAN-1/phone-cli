@@ -2815,4 +2815,297 @@ mod tests {
             other => panic!("expected Remote with accumulated injected count, got: {other:?}"),
         }
     }
+
+    struct ScriptedDexCaptureTransport {
+        capture: Value,
+        taps: std::sync::Arc<std::sync::Mutex<Vec<(i64, i64)>>>,
+        seq: u64,
+    }
+
+    impl DexLineTransport for ScriptedDexCaptureTransport {
+        fn roundtrip(&mut self, request_line: &str) -> Result<String, AndroidDexError> {
+            let req: Value = serde_json::from_str(request_line).expect("valid request json");
+            let id = req.get("id").and_then(Value::as_u64).unwrap_or(1);
+            let op = req.get("op").and_then(Value::as_str).unwrap_or("");
+            self.seq += 1;
+            match op {
+                "snapshot" => Ok(json!({
+                    "id": id,
+                    "ok": true,
+                    "op": "snapshot",
+                    "seq": self.seq,
+                    "data": {
+                        "seq": self.seq,
+                        "took_ms": 12,
+                        "capture": self.capture,
+                    }
+                })
+                .to_string()),
+                "tap" => {
+                    let x = req["args"]["x"].as_i64().expect("tap x");
+                    let y = req["args"]["y"].as_i64().expect("tap y");
+                    self.taps.lock().expect("taps").push((x, y));
+                    Ok(json!({
+                        "id": id,
+                        "ok": true,
+                        "op": "tap",
+                        "seq": self.seq,
+                        "data": { "x": x, "y": y }
+                    })
+                    .to_string())
+                }
+                other => panic!("unexpected op in test transport: {other}"),
+            }
+        }
+
+        fn transport_label(&self) -> &'static str {
+            "mock-capture"
+        }
+
+        fn is_alive(&mut self) -> bool {
+            true
+        }
+    }
+
+    struct DexInteractTestBackend {
+        client: AndroidDexClient,
+    }
+
+    impl lusor_drivers::interact::InteractBackend for DexInteractTestBackend {
+        fn platform(&self) -> lusor_format::Platform {
+            lusor_format::Platform::Android
+        }
+
+        fn read_screen(&mut self) -> Result<RawScreen, String> {
+            self.client
+                .snapshot()
+                .map(|res| res.screen)
+                .map_err(|err| err.to_string())
+        }
+
+        fn tap(&mut self, point: lusor_drivers::interact::Point) -> Result<(), String> {
+            self.client
+                .tap(point.x, point.y)
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        }
+
+        fn type_text(&mut self, _text: &str, _clear: bool) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn set_value(
+            &mut self,
+            _frame: lusor_drivers::interact::Frame,
+            _value: &str,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn swipe(
+            &mut self,
+            _start: lusor_drivers::interact::Point,
+            _end: lusor_drivers::interact::Point,
+            _duration_ms: u32,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn key(&mut self, _key: Option<&str>, _key_code: Option<u32>) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn back(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn home(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn recent(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn open_app(&mut self, _app: &str, _activity: Option<&str>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn dex_spinner_dropdown_snapshot_preserves_physical_display_size_and_tap_text_succeeds() {
+        let capture = json!({
+            "screen_dimensions": { "width": 1080, "height": 2400 },
+            "nodes": [
+                {
+                    "stable_id": "node_001",
+                    "class_name": "android.widget.FrameLayout",
+                    "resource_id": "com.example.video:id/dropdown_root",
+                    "text": null,
+                    "content_desc": null,
+                    "bounds": { "left": 420, "top": 978, "right": 888, "bottom": 1266 },
+                    "depth": 0,
+                    "visibility_pct": 100,
+                    "flags": { "enabled": true }
+                },
+                {
+                    "stable_id": "node_002",
+                    "class_name": "android.widget.CheckedTextView",
+                    "resource_id": "android:id/text1",
+                    "text": "Auto",
+                    "content_desc": null,
+                    "bounds": { "left": 420, "top": 978, "right": 888, "bottom": 1122 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "flags": { "clickable": true, "enabled": true }
+                },
+                {
+                    "stable_id": "node_003",
+                    "class_name": "android.widget.CheckedTextView",
+                    "resource_id": "android:id/text1",
+                    "text": "Higher picture quality",
+                    "content_desc": null,
+                    "bounds": { "left": 420, "top": 1122, "right": 888, "bottom": 1266 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "flags": { "clickable": true, "enabled": true }
+                },
+                {
+                    "stable_id": "node_004",
+                    "class_name": "android.widget.CheckedTextView",
+                    "resource_id": "android:id/text1",
+                    "text": "Data saver",
+                    "content_desc": null,
+                    "bounds": { "left": 420, "top": 1266, "right": 960, "bottom": 1410 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "flags": { "clickable": true, "enabled": true }
+                }
+            ]
+        });
+
+        let raw = parse_dex_capture_to_raw_screen(&capture).expect("parse dropdown capture");
+        assert_eq!(raw.size, Some(ScreenSize::new(1080, 2400)));
+        assert_eq!(
+            raw.elements[3].frame_center(Some(ScreenSize::new(888, 1266))),
+            None,
+            "distorted popup screen size would reject dropdown item as invalid_frame"
+        );
+        assert_eq!(
+            raw.elements[3].frame_center(raw.size),
+            Some(lusor_drivers::interact::Point { x: 690, y: 1338 })
+        );
+
+        let taps = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let transport = ScriptedDexCaptureTransport {
+            capture,
+            taps: std::sync::Arc::clone(&taps),
+            seq: 0,
+        };
+        let client = AndroidDexClient::from_transport("device-1".to_string(), Box::new(transport));
+        let mut engine =
+            lusor_drivers::interact::InteractEngine::new(DexInteractTestBackend { client });
+
+        let first = engine
+            .tap(&lusor_drivers::interact::Target::Selector(
+                lusor_drivers::interact::Selector::text("Higher picture quality"),
+            ))
+            .expect("tap --text inside Spinner dropdown succeeds");
+        assert_eq!(
+            first.point,
+            lusor_drivers::interact::Point { x: 654, y: 1194 }
+        );
+
+        let second = engine
+            .tap(&lusor_drivers::interact::Target::Selector(
+                lusor_drivers::interact::Selector::text("Data saver"),
+            ))
+            .expect("tap --text below popup root extent succeeds on physical display size");
+        assert_eq!(
+            second.point,
+            lusor_drivers::interact::Point { x: 690, y: 1338 }
+        );
+        assert_eq!(*taps.lock().expect("taps"), vec![(654, 1194), (690, 1338)]);
+    }
+
+    #[test]
+    fn dex_tall_scroll_landscape_and_zero_screen_dimensions_handled_cleanly() {
+        let tall_capture = json!({
+            "screen_dimensions": { "width": 1080, "height": 2400 },
+            "nodes": [
+                {
+                    "stable_id": "node_001",
+                    "class_name": "androidx.recyclerview.widget.RecyclerView",
+                    "resource_id": "com.example.video:id/results",
+                    "bounds": { "left": 0, "top": 0, "right": 1080, "bottom": 4642 },
+                    "depth": 0,
+                    "visibility_pct": 51,
+                    "flags": { "scrollable": true, "enabled": true }
+                },
+                {
+                    "stable_id": "node_002",
+                    "class_name": "android.widget.LinearLayout",
+                    "bounds": { "left": 0, "top": 300, "right": 1080, "bottom": 500 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "flags": { "clickable": true, "enabled": true }
+                },
+                {
+                    "stable_id": "node_003",
+                    "class_name": "android.widget.TextView",
+                    "text": "Watch later",
+                    "bounds": { "left": 48, "top": 340, "right": 600, "bottom": 440 },
+                    "depth": 2,
+                    "visibility_pct": 100,
+                    "flags": { "enabled": true }
+                }
+            ]
+        });
+        let tall = parse_dex_capture_to_raw_screen(&tall_capture).expect("tall list capture");
+        assert_eq!(tall.size, Some(ScreenSize::new(1080, 2400)));
+        assert!(
+            tall.formatted
+                .as_deref()
+                .unwrap_or("")
+                .contains("\"Watch later\""),
+            "formatted tree keeps visible row under tall scroll container"
+        );
+
+        let landscape_capture = json!({
+            "screen_dimensions": { "width": 2400, "height": 1080 },
+            "nodes": [
+                {
+                    "stable_id": "node_001",
+                    "class_name": "android.widget.FrameLayout",
+                    "bounds": { "left": 1600, "top": 200, "right": 2200, "bottom": 600 },
+                    "depth": 0,
+                    "visibility_pct": 100,
+                    "flags": { "enabled": true }
+                },
+                {
+                    "stable_id": "node_002",
+                    "class_name": "android.widget.Button",
+                    "text": "Quality",
+                    "bounds": { "left": 1600, "top": 300, "right": 2200, "bottom": 420 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "flags": { "clickable": true, "enabled": true }
+                }
+            ]
+        });
+        let landscape =
+            parse_dex_capture_to_raw_screen(&landscape_capture).expect("landscape capture");
+        assert_eq!(landscape.size, Some(ScreenSize::new(2400, 1080)));
+        assert_eq!(
+            landscape.elements[1].frame_center(landscape.size),
+            Some(lusor_drivers::interact::Point { x: 1900, y: 360 })
+        );
+
+        let zero_dims = json!({
+            "screen_dimensions": { "width": 0, "height": 2400 },
+            "nodes": []
+        });
+        let parsed_zero = parse_dex_capture_to_raw_screen(&zero_dims).expect("zero dims capture");
+        assert_eq!(parsed_zero.size, None);
+    }
 }

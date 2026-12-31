@@ -2,6 +2,24 @@
 
 Full release notes are on [GitHub Releases](https://github.com/lusor-ai/phone-cli/releases).
 
+## 0.7.4 (2026-12-31)
+
+### Added
+
+- **Cloud map recording and autonomous walking (`phone --cloud map record` and `phone --cloud walk`).** Routed `phone map record` and `phone walk` over `/v1/interact` direct sessions with generational `{ ref, seq }` targeting, server-side `stale_ref` refresh, multilingual danger-control guardlists (including iOS `Back` controls), checkpoints, resume, dry-run, and strict `app-map.json` v1 validation.
+- **Canonical `chrome:v1` app-map fingerprinting and 17-screen Android YouTube app map.** Mirrored `chrome:v1` stable-chrome screen fingerprinting across `phone map record` and `phone walk` with cross-language golden vectors (`app_maps/fingerprint-vectors.json`), updated `app_maps/SCHEMA.md`, and upgraded `app_maps/android-youtube/app-map.json` to a 17-screen, 22-edge real-phone sanitized YouTube navigation map ([#45](https://github.com/lusor-ai/phone-cli/pull/45) by [@jaggureddy11](https://github.com/jaggureddy11)).
+- **Android sticky-overlay occlusion hints (`[occluded by eN]`).** Annotated obstructed Android snapshot elements in compact text, Markdown, and JSON (`occluded_by`) purely in memory with zero extra ADB calls or tap latency (Reported by [@jaggureddy11](https://github.com/jaggureddy11), fixes [#40](https://github.com/lusor-ai/phone-cli/issues/40)).
+- **`vphone-cli 3.6.0` compatibility.** Added `apps.list` `bundle_id` filter support with automatic `3.5.x` fallback.
+
+### Fixed
+
+- **Live View stale element selection across snapshot refreshes.** Cleared stale selected element refs when a snapshot refresh changes the target, guarded against late in-flight polls on `409 stale_ref`, required an active selection for targeted typing, preserved failed drafts, and added 8 browser regression tests ([#48](https://github.com/lusor-ai/phone-cli/pull/48) by [@farazkhaf](https://github.com/farazkhaf)).
+- **Rootless container and GitHub Codespaces tarball extraction.** Passed `--no-same-owner` before `-xzf` in `bin/phone.js` and `install.sh` so GNU `tar` and macOS `bsdtar` extract cleanly under mapped container user namespaces ([#47](https://github.com/lusor-ai/phone-cli/pull/47) by [@Sch476](https://github.com/Sch476)).
+- **Android Helper DEX physical display sizing.** Reported rotation-adjusted physical display dimensions via `DisplaySize` instead of focused root node bounds so Spinner dropdowns, popups, and tall scroll containers keep valid element frames (Reported by [@jaggureddy11](https://github.com/jaggureddy11), fixes [#39](https://github.com/lusor-ai/phone-cli/issues/39) and [#41](https://github.com/lusor-ai/phone-cli/issues/41)).
+- **Android media key dispatch via `cmd media_session dispatch`.** Routed `play_pause`, `media_play`, `media_pause`, `media_next`, `media_prev`, `rewind`, and `fast_forward` through `cmd media_session dispatch` across `adb`, Direct ADB, and `LocalAdbBackend` with automatic `input keyevent` fallback (Reported by [@jaggureddy11](https://github.com/jaggureddy11), fixes [#42](https://github.com/lusor-ai/phone-cli/issues/42)).
+- **Cold `type --res` recovery and unfocused-type warning accuracy.** Added a single fast retry only on transient empty, chrome-only, or IME-only `not_found` reads, preserved persisted session snapshots on failed selector lookups, suppressed false unfocused warnings on chrome/IME snapshots, and ignored transient Android system-bar chrome in continuity checks (Reported by [@jaggureddy11](https://github.com/jaggureddy11), fixes [#43](https://github.com/lusor-ai/phone-cli/issues/43)).
+- **Global install + warm `--daemon` guidance and `--wda-url` Lusor runner clarity.** Documented global install plus `phone daemon start` / `--daemon` over per-call `npx` for auto-hiding overlays ([#46](https://github.com/lusor-ai/phone-cli/pull/46) by [@jaggureddy11](https://github.com/jaggureddy11), fixes [#44](https://github.com/lusor-ai/phone-cli/issues/44)), and clarified across docs and HTTP 404 errors that `--wda-url` connects to Lusor's `apps/ios-wda` runner rather than stock Appium WebDriverAgent (Reported by [@Christopher4113](https://github.com/Christopher4113)).
+
 ## 0.7.3 (2026-12-30)
 
 ### Added

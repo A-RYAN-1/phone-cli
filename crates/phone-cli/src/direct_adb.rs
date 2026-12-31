@@ -28,13 +28,13 @@ use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
 use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
 use curve25519_dalek::scalar::Scalar;
 use lusor_drivers::adb::{
-    android_permission_prompt_type_error, classify_android_form_factor,
-    clipboard_unsupported_reason, encode_adb_text_args, is_android_permission_prompt,
-    parse_current_display_size, parse_foreground_activity, parse_foreground_package,
-    parse_pm_path_installed, parse_pm_uninstall_succeeded, validate_android_text,
-    validate_open_url, validate_package_name, AdbConnection, AdbDevice, AdbDeviceState, DeviceOs,
-    FormFactor, ANDROID_DISPLAY_SIZE_COMMAND, ANDROID_FOREGROUND_COMMAND,
-    ASCII_CLIPBOARD_PASTE_MIN_CHARS,
+    android_media_session_dispatch_cmd, android_permission_prompt_type_error,
+    classify_android_form_factor, clipboard_unsupported_reason, encode_adb_text_args,
+    is_android_permission_prompt, media_session_dispatch_failed, parse_current_display_size,
+    parse_foreground_activity, parse_foreground_package, parse_pm_path_installed,
+    parse_pm_uninstall_succeeded, validate_android_text, validate_open_url, validate_package_name,
+    AdbConnection, AdbDevice, AdbDeviceState, DeviceOs, FormFactor, ANDROID_DISPLAY_SIZE_COMMAND,
+    ANDROID_FOREGROUND_COMMAND, ASCII_CLIPBOARD_PASTE_MIN_CHARS,
 };
 use lusor_drivers::interact::RawScreen;
 use lusor_drivers::uiautomator::{parse_uiautomator_snapshot, ScreenSize};
@@ -4292,12 +4292,28 @@ impl DirectAdbSession {
         }
     }
 
-    /// Sends an Android keycode via `input keyevent`.
+    fn try_media_session_dispatch(&mut self, cmd: &str) -> Result<bool, DirectAdbError> {
+        let out = self.shell(&format!("cmd media_session dispatch {cmd}; echo __RC=$?"))?;
+        let rc_ok = out
+            .lines()
+            .rev()
+            .find_map(|line| line.trim().strip_prefix("__RC="))
+            == Some("0");
+        Ok(rc_ok && !media_session_dispatch_failed(&out, ""))
+    }
+
+    /// Sends an Android keycode, preferring `cmd media_session dispatch` for media
+    /// transport keys with automatic fallback to `input keyevent`.
     ///
     /// # Errors
     ///
     /// Returns [`DirectAdbError`] on shell failure.
     pub fn keyevent(&mut self, keycode: u32) -> Result<(), DirectAdbError> {
+        if let Some(cmd) = android_media_session_dispatch_cmd(keycode) {
+            if self.try_media_session_dispatch(cmd)? {
+                return Ok(());
+            }
+        }
         self.shell_checked(&format!("input keyevent {keycode}"), "shell input keyevent")?;
         Ok(())
     }
@@ -6738,5 +6754,132 @@ mod tests {
         assert!(fast
             .iter()
             .all(|d| d.state == AdbDeviceState::Other("detected".to_string())));
+    }
+
+    #[test]
+    fn direct_adb_media_keyevent_uses_cmd_media_session_dispatch_without_keyevent() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let calls_c = Arc::clone(&calls);
+        let (mut session, server) = super::test_support::mock_shell_session(
+            "DIRECT",
+            move |dest| {
+                calls_c.lock().expect("calls").push(dest.to_string());
+                Some(
+                    b"Dispatching media key KeyEvent { action=ACTION_DOWN, keyCode=KEYCODE_MEDIA_PAUSE }\n__RC=0\n"
+                        .to_vec(),
+                )
+            },
+        );
+
+        let expected = [
+            (85u32, "play-pause"),
+            (126, "play"),
+            (127, "pause"),
+            (87, "next"),
+            (88, "previous"),
+            (89, "rewind"),
+            (90, "fast-forward"),
+        ];
+        for (code, _) in expected {
+            session
+                .keyevent(code)
+                .expect("direct-adb media_session dispatch succeeds");
+        }
+        drop(session);
+        server.join().expect("mock phone");
+
+        let recorded = calls.lock().expect("calls");
+        let expected_cmds: Vec<String> = expected
+            .iter()
+            .map(|(_, cmd)| format!("shell:cmd media_session dispatch {cmd}; echo __RC=$?"))
+            .collect();
+        assert_eq!(*recorded, expected_cmds);
+        assert!(
+            !recorded.iter().any(|cmd| cmd.contains("input keyevent")),
+            "must not call input keyevent on successful media_session dispatch: {recorded:?}"
+        );
+    }
+
+    #[test]
+    fn direct_adb_media_keyevent_falls_back_to_input_keyevent_on_errors() {
+        let cases: &[(&str, &[u8])] = &[
+            (
+                "failure calling service",
+                b"cmd: Failure calling service media_session: Broken pipe (-32)\n__RC=0\n",
+            ),
+            (
+                "cant find service",
+                b"cmd: Can't find service: media_session\n__RC=20\n",
+            ),
+            ("unknown command", b"Unknown command: dispatch\n__RC=0\n"),
+            (
+                "no shell command implementation",
+                b"No shell command implementation.\n__RC=0\n",
+            ),
+            ("error output", b"Error: failed to dispatch\n__RC=0\n"),
+            (
+                "security exception",
+                b"java.lang.SecurityException: denied\n__RC=0\n",
+            ),
+            ("nonzero silent", b"__RC=1\n"),
+        ];
+
+        for (label, response) in cases {
+            let calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let calls_c = Arc::clone(&calls);
+            let resp = response.to_vec();
+            let (mut session, server) =
+                super::test_support::mock_shell_session("DIRECT", move |dest| {
+                    calls_c.lock().expect("calls").push(dest.to_string());
+                    if dest.starts_with("shell:cmd media_session dispatch ") {
+                        Some(resp.clone())
+                    } else {
+                        Some(Vec::new())
+                    }
+                });
+
+            session
+                .keyevent(127)
+                .expect("direct-adb media fallback to input keyevent succeeds");
+            drop(session);
+            server.join().expect("mock phone");
+
+            assert_eq!(
+                *calls.lock().expect("calls"),
+                vec![
+                    "shell:cmd media_session dispatch pause; echo __RC=$?".to_string(),
+                    "shell:input keyevent 127".to_string(),
+                ],
+                "case: {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn direct_adb_non_media_keyevent_skips_media_session_dispatch() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let calls_c = Arc::clone(&calls);
+        let (mut session, server) =
+            super::test_support::mock_shell_session("DIRECT", move |dest| {
+                calls_c.lock().expect("calls").push(dest.to_string());
+                Some(Vec::new())
+            });
+
+        for code in [3u32, 4, 66] {
+            session
+                .keyevent(code)
+                .expect("non-media direct-adb keyevent succeeds");
+        }
+        drop(session);
+        server.join().expect("mock phone");
+
+        assert_eq!(
+            *calls.lock().expect("calls"),
+            vec![
+                "shell:input keyevent 3".to_string(),
+                "shell:input keyevent 4".to_string(),
+                "shell:input keyevent 66".to_string(),
+            ]
+        );
     }
 }

@@ -1,23 +1,23 @@
 class PhoneCli < Formula
   desc "Unified zero-LLM-key CLI and MCP server for iPhone and Android"
   homepage "https://github.com/lusor-ai/phone-cli"
-  version "0.7.3"
+  version "0.7.4"
   license "MIT"
 
   on_macos do
     if Hardware::CPU.arm?
       url "https://github.com/lusor-ai/phone-cli/releases/download/v#{version}/phone-cli-v#{version}-aarch64-apple-darwin.tar.gz"
-      sha256 "5cb9a2631e5e0f807cd75d4e3c329b9713be919c542a087517bbc3064ef00020"
+      sha256 "dc67479bccc8b9c007fb1204f4ac988bd5452b8781ca2f96f1264ec4ed859eac"
     else
       url "https://github.com/lusor-ai/phone-cli/releases/download/v#{version}/phone-cli-v#{version}-x86_64-apple-darwin.tar.gz"
-      sha256 "689723e6b2df27440f7283179451682b1c08f59cb29fb39aa7e862da177964e1"
+      sha256 "9d153d8361985feeb6c05c1201afae86eb1fb6ff3da39b7a4d130d912f550724"
     end
   end
 
   on_linux do
     depends_on arch: :x86_64
     url "https://github.com/lusor-ai/phone-cli/releases/download/v#{version}/phone-cli-v#{version}-x86_64-unknown-linux-gnu.tar.gz"
-    sha256 "257df095889ce29789f335be606ae3012bbd84957bb04784ebad2c95bebd7f1a"
+    sha256 "807cd69b57fff06ab8b8e5f3605efe6da3a9f0e8ee36037ca2f2d9ae988f9f2e"
   end
 
   def install

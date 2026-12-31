@@ -1,13 +1,13 @@
 ---
 title: "Command reference"
-description: "Complete CLI reference for phone-cli covering global options, all 28 flat commands in v0.7.3, output formats, local hybrid vision, device leases, warm daemon, selectors, and key names."
+description: "Complete CLI reference for phone-cli covering global options, all 28 flat commands in v0.7.4, output formats, local hybrid vision, device leases, warm daemon, selectors, and key names."
 ---
 
 Every command can be invoked as `phone` or `phone-cli`. Global options are accepted anywhere on the command line, before or after the command name.
 
-## Included in `v0.7.3`
+## Included in `v0.7.4`
 
-`phone-cli` `v0.7.3` on [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) ships all 28 flat CLI commands (including `swipe-catch` and top-level `claim` and `release`), `--format <compact|markdown|json>` (alias `md`), 4 embedded skill files (`SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`), and 16 MCP tools returned by `tools/list` (17 accepted tool names including the backward-compatible `phone_cdp` alias) over both stdio and loopback Streamable HTTP:
+`phone-cli` `v0.7.4` on [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) ships all 28 flat CLI commands (including `swipe-catch` and top-level `claim` and `release`), `--format <compact|markdown|json>` (alias `md`), 4 embedded skill files (`SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`), and 16 MCP tools returned by `tools/list` (17 accepted tool names including the backward-compatible `phone_cdp` alias) over both stdio and loopback Streamable HTTP:
 
 - **Core control, screen reading, and opt-in local hybrid vision.** `devices` (`rename`, `unname`, `wifi`, preserved `simctl` `deviceTypeIdentifier`), `doctor`, `snapshot`/`tree` (`-i`, `--read tree|hybrid`, `--som`, `--som-out`, `--screenshot`, `--base64`), `read` (Markdown output by default), `tap`, `type`, `swipe`, `swipe-catch`, `scroll`, `press`, `open`, `no-thanks`, `screenshot`, and `setup vision` (alias `vision <setup|status>`).
 - **Tier 3 native macOS desktop control.** `--platform macos` (aliases `mac` and `desktop`, or `-d macos`) drives local macOS apps through Apple's `AXUIElement`, `CGEvent`, and `/usr/sbin/screencapture` APIs with generational `{ ref, seq }` refs, main-display `--som` overlays, and modifier key chords. Requires macOS Accessibility permission (and Screen Recording permission for screenshots or `--som`), is local-only (rejects `--cloud` and mobile transport flags), and requires Bearer auth over Streamable HTTP MCP.
@@ -26,7 +26,7 @@ Every command can be invoked as `phone` or `phone-cli`. Global options are accep
 | `--platform <ios\|android\|macos>` | Restrict device selection to `ios` (also accepts `iphone`), `android`, or `macos` (aliases `mac`, `desktop` for local-only native macOS desktop control). |
 | `--direct-adb` | Use built-in serverless pure-Rust Direct ADB (`nusb` USB + Wireless ADB TLS 1.3; env `PHONE_CLI_DIRECT_ADB=1`). |
 | `--embedded-usbmuxd` | Use built-in embedded `usbmuxd` USB muxer on an owner-only Unix socket (env `PHONE_CLI_EMBEDDED_USBMUXD=1`; auto-enabled on Linux when `/var/run/usbmuxd` is absent, `0` disables). |
-| `--wda-url <url>` | Connect to a WebDriverAgent endpoint over an isolated tunnel, USB `iproxy`, or iOS Simulator. |
+| `--wda-url <url>` | Connect to Lusor's `apps/ios-wda` runner (which exposes `/state` and `/inputs/launch`, not stock Appium WebDriverAgent) over an isolated tunnel, USB `iproxy`, or iOS Simulator. |
 | `--vphone-sock <path>` | Connect directly to a local `vphone-cli` 3.x Unix socket (`vphone.sock`; env `VPHONE_SOCK`). |
 | `--vphone-url <url>` | Connect to a loopback-only `vphone-cli` 3.x HTTP API URL (`http://127.0.0.1:<port>`; env `VPHONE_API_URL` and optional `VPHONE_API_TOKEN`). Non-loopback hosts are rejected. |
 | `--x86sim-bin <path>` | Override the optional user-installed `x86sim` binary invoked strictly out-of-process on Linux (env `X86SIM_BIN`; defaults to `x86sim` on `PATH`). |
