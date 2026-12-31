@@ -1675,6 +1675,184 @@ fn is_transient_android_chrome_for_continuity(
     false
 }
 
+fn is_vision_element(el: &InteractElement) -> bool {
+    el.id.as_deref().is_some_and(|id| id.starts_with("vision:")) || el.class.starts_with("Vision")
+}
+
+fn is_vision_status_bar_element(
+    platform: Platform,
+    el: &InteractElement,
+    screen_size: ScreenSize,
+) -> bool {
+    let [_, y, _, h] = el.frame;
+    let sh = i64::from(screen_size.height);
+    if sh <= 0 || y < 0 || h <= 0 {
+        return false;
+    }
+    let band_pct = match platform {
+        Platform::Ios => 7,
+        Platform::Android => 5,
+    };
+    let band_bottom = sh.saturating_mul(band_pct) / 100;
+    i64::from(y).saturating_add(i64::from(h)) <= band_bottom
+}
+
+fn frame_l1_distance(a: Frame, b: Frame) -> i64 {
+    (0..4)
+        .map(|k| (i64::from(a[k]) - i64::from(b[k])).abs())
+        .sum()
+}
+
+fn elements_match_for_continuity(
+    a: &InteractElement,
+    b: &InteractElement,
+    check_value: bool,
+    frame_tolerance_px: i64,
+) -> bool {
+    if !opt_str_eq(a.text.as_deref(), b.text.as_deref())
+        || !opt_str_eq(a.desc.as_deref(), b.desc.as_deref())
+        || !opt_str_eq(a.id.as_deref(), b.id.as_deref())
+        || a.class != b.class
+        || (check_value && !opt_str_eq(a.value.as_deref(), b.value.as_deref()))
+        || a.checked.unwrap_or(false) != b.checked.unwrap_or(false)
+        || a.selected.unwrap_or(false) != b.selected.unwrap_or(false)
+        || a.disabled.unwrap_or(false) != b.disabled.unwrap_or(false)
+        || !same_slider_range(a.range, b.range)
+    {
+        return false;
+    }
+    (0..4).all(|k| (i64::from(a.frame[k]) - i64::from(b.frame[k])).abs() <= frame_tolerance_px)
+}
+
+fn count_matched_vision_elements(
+    restored: &[&InteractElement],
+    live: &[&InteractElement],
+) -> usize {
+    let mut used_live = vec![false; live.len()];
+    let mut matched = 0usize;
+    for r_el in restored {
+        let best = live
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| !used_live[*j])
+            .filter(|(_, l_el)| elements_match_for_continuity(r_el, l_el, true, 2))
+            .min_by_key(|(_, l_el)| frame_l1_distance(r_el.frame, l_el.frame))
+            .map(|(j, _)| j);
+        if let Some(j) = best {
+            used_live[j] = true;
+            matched += 1;
+        }
+    }
+    matched
+}
+
+fn is_hybrid_vision_snapshot_continuous(
+    platform: Platform,
+    restored: &SnapshotScreen,
+    live: &RawScreen,
+    target_idx: usize,
+    restored_size: ScreenSize,
+) -> bool {
+    let Some(target_el) = restored.elements.get(target_idx) else {
+        return false;
+    };
+    let target_frame = Some(target_el.frame);
+    let filter_chrome = platform == Platform::Android
+        && !is_transient_android_chrome_for_continuity(platform, target_el, None, restored_size);
+
+    let mut restored_native = restored.elements.iter().enumerate().filter(|(_, el)| {
+        !is_vision_element(el)
+            && (!filter_chrome
+                || !is_transient_android_chrome_for_continuity(
+                    platform,
+                    el,
+                    target_frame,
+                    restored_size,
+                ))
+    });
+    let mut live_native = live.elements.iter().filter(|el| {
+        !is_vision_element(el)
+            && (!filter_chrome
+                || !is_transient_android_chrome_for_continuity(
+                    platform,
+                    el,
+                    target_frame,
+                    restored_size,
+                ))
+    });
+
+    let mut native_ax_count = 0usize;
+    loop {
+        match (restored_native.next(), live_native.next()) {
+            (None, None) => break,
+            (Some((orig_idx, a)), Some(b)) => {
+                if !elements_match_for_continuity(a, b, orig_idx == target_idx, 1) {
+                    return false;
+                }
+                native_ax_count += 1;
+            }
+            _ => return false,
+        }
+    }
+
+    let target_is_vision = is_vision_element(target_el);
+    let matched_target_live_idx = if target_is_vision {
+        let matched = live
+            .elements
+            .iter()
+            .enumerate()
+            .filter(|(_, el)| is_vision_element(el))
+            .filter(|(_, el)| elements_match_for_continuity(target_el, el, true, 2))
+            .min_by_key(|(_, el)| frame_l1_distance(target_el.frame, el.frame))
+            .map(|(idx, _)| idx);
+        let Some(live_idx) = matched else {
+            return false;
+        };
+        Some(live_idx)
+    } else {
+        None
+    };
+
+    let restored_other_vision: Vec<&InteractElement> = restored
+        .elements
+        .iter()
+        .enumerate()
+        .filter(|(idx, el)| {
+            *idx != target_idx
+                && is_vision_element(el)
+                && !is_vision_status_bar_element(platform, el, restored_size)
+        })
+        .map(|(_, el)| el)
+        .collect();
+    let live_other_vision: Vec<&InteractElement> = live
+        .elements
+        .iter()
+        .enumerate()
+        .filter(|(idx, el)| {
+            Some(*idx) != matched_target_live_idx
+                && is_vision_element(el)
+                && !is_vision_status_bar_element(platform, el, restored_size)
+        })
+        .map(|(_, el)| el)
+        .collect();
+
+    let other_matched = count_matched_vision_elements(&restored_other_vision, &live_other_vision);
+    let target_vision_count = usize::from(target_is_vision);
+    let matched = other_matched.saturating_add(target_vision_count);
+    let total_max = restored_other_vision
+        .len()
+        .max(live_other_vision.len())
+        .saturating_add(target_vision_count);
+
+    if native_ax_count > 0 {
+        total_max == 0
+            || matched.saturating_mul(4) >= total_max.saturating_mul(3)
+            || total_max.saturating_sub(matched) <= 1
+    } else {
+        matched > 0 && matched.saturating_mul(4) >= total_max.saturating_mul(3)
+    }
+}
+
 fn is_snapshot_continuous(
     platform: Platform,
     restored: &SnapshotScreen,
@@ -1691,6 +1869,18 @@ fn is_snapshot_continuous(
     };
     if restored_size.width == 0 || restored_size.height == 0 || restored_size != live_size {
         return false;
+    }
+
+    let has_vision = restored.elements.iter().any(is_vision_element)
+        || live.elements.iter().any(is_vision_element);
+    if has_vision {
+        return is_hybrid_vision_snapshot_continuous(
+            platform,
+            restored,
+            live,
+            target_idx,
+            restored_size,
+        );
     }
 
     let target_frame = restored.elements.get(target_idx).map(|el| el.frame);
@@ -1732,23 +1922,8 @@ fn is_snapshot_continuous(
         match (restored_iter.next(), live_iter.next()) {
             (None, None) => return true,
             (Some((orig_idx, a)), Some(b)) => {
-                if !opt_str_eq(a.text.as_deref(), b.text.as_deref())
-                    || !opt_str_eq(a.desc.as_deref(), b.desc.as_deref())
-                    || !opt_str_eq(a.id.as_deref(), b.id.as_deref())
-                    || a.class != b.class
-                    || (orig_idx == target_idx
-                        && !opt_str_eq(a.value.as_deref(), b.value.as_deref()))
-                    || a.checked.unwrap_or(false) != b.checked.unwrap_or(false)
-                    || a.selected.unwrap_or(false) != b.selected.unwrap_or(false)
-                    || a.disabled.unwrap_or(false) != b.disabled.unwrap_or(false)
-                    || !same_slider_range(a.range, b.range)
-                {
+                if !elements_match_for_continuity(a, b, orig_idx == target_idx, 1) {
                     return false;
-                }
-                for k in 0..4 {
-                    if (i64::from(a.frame[k]) - i64::from(b.frame[k])).abs() > 1 {
-                        return false;
-                    }
                 }
             }
             _ => return false,
@@ -4872,6 +5047,352 @@ mod tests {
                 Err(InteractError::StaleRef(_))
             ),
             "real checked None -> Some(true) transition must still trigger StaleRef"
+        );
+    }
+
+    fn ios_hybrid_backend(elements: Vec<InteractElement>) -> MockBackend {
+        let mut backend = MockBackend::new(Platform::Ios, elements);
+        backend.screen.size = Some(ScreenSize::new(430, 932));
+        backend.screen.app = Some("com.opentable.OpenTable".to_string());
+        backend
+    }
+
+    fn vision_text_el(text: &str, frame: Frame) -> InteractElement {
+        sample_el(text, None, Some("vision:apple-ocr"), "VisionText", frame)
+    }
+
+    fn vision_icon_el(frame: Frame, hash: &str) -> InteractElement {
+        let mut el = sample_el(
+            "",
+            Some("unlabeled icon (vision)"),
+            Some("vision:contrast-ui-box"),
+            "VisionIconButton",
+            frame,
+        );
+        el.value = Some(hash.to_string());
+        el
+    }
+
+    #[test]
+    fn hybrid_continuity_tolerates_ios_status_bar_clock_tick_and_enforces_targeted_status_bar() {
+        let ax_party = sample_el(
+            "2 people",
+            None,
+            Some("party_btn"),
+            "Button",
+            [20, 180, 180, 44],
+        );
+        let ax_done = sample_el("Done", None, Some("done_btn"), "Button", [340, 110, 70, 36]);
+        let clock_422 = vision_text_el("4:22", [32, 16, 48, 20]);
+        let clock_423 = vision_text_el("4:23", [32, 16, 48, 20]);
+        let slot_7pm = vision_text_el("7:00 PM", [160, 420, 110, 38]);
+        let slot_7pm_jitter = vision_text_el("7:00 PM", [162, 419, 108, 39]);
+
+        let mut turn1 = InteractEngine::new(ios_hybrid_backend(vec![
+            ax_party.clone(),
+            ax_done.clone(),
+            clock_422,
+            slot_7pm,
+        ]));
+        let snap1 = turn1.state().expect("turn1 snapshot");
+
+        let mut turn2_vision = InteractEngine::new(ios_hybrid_backend(vec![
+            ax_party.clone(),
+            ax_done.clone(),
+            clock_423.clone(),
+            slot_7pm_jitter.clone(),
+        ]));
+        turn2_vision.restore_persisted(snap1.seq, Some(snap1.clone()));
+        let tapped_vision = turn2_vision
+            .tap(&Target::Ref {
+                r#ref: "e3".to_string(),
+                seq: Some(snap1.seq),
+            })
+            .expect("iOS status-bar clock tick must not stale_ref untargeted vision ref");
+        assert_eq!(tapped_vision.point, Point { x: 215, y: 439 });
+
+        let mut turn2_ax = InteractEngine::new(ios_hybrid_backend(vec![
+            ax_party.clone(),
+            ax_done.clone(),
+            clock_423.clone(),
+            slot_7pm_jitter.clone(),
+        ]));
+        turn2_ax.restore_persisted(snap1.seq, Some(snap1.clone()));
+        let tapped_ax = turn2_ax
+            .tap(&Target::Ref {
+                r#ref: "e1".to_string(),
+                seq: Some(snap1.seq),
+            })
+            .expect("iOS status-bar clock tick must not stale_ref native AX ref");
+        assert_eq!(tapped_ax.point, Point { x: 375, y: 128 });
+
+        let mut turn2_clock_target = InteractEngine::new(ios_hybrid_backend(vec![
+            ax_party,
+            ax_done,
+            clock_423,
+            slot_7pm_jitter,
+        ]));
+        turn2_clock_target.restore_persisted(snap1.seq, Some(snap1));
+        let err = turn2_clock_target
+            .tap(&Target::Ref {
+                r#ref: "e2".to_string(),
+                seq: Some(1),
+            })
+            .expect_err("explicitly targeting ticked status-bar clock must fire StaleRef");
+        assert!(matches!(err, InteractError::StaleRef(_)));
+
+        let android_ax = sample_el(
+            "Continue",
+            None,
+            Some("com.example.app:id/continue"),
+            "android.widget.Button",
+            [100, 1200, 880, 140],
+        );
+        let android_clock_1 = vision_text_el("9:41", [40, 24, 90, 44]);
+        let android_clock_2 = vision_text_el("9:42", [40, 24, 90, 44]);
+        let android_target = vision_text_el("Confirm", [300, 900, 240, 80]);
+
+        let mut android_t1 = InteractEngine::new(MockBackend::new(
+            Platform::Android,
+            vec![android_ax.clone(), android_clock_1, android_target.clone()],
+        ));
+        let android_snap = android_t1.state().expect("android turn1");
+        let mut android_t2 = InteractEngine::new(MockBackend::new(
+            Platform::Android,
+            vec![android_ax, android_clock_2, android_target],
+        ));
+        android_t2.restore_persisted(android_snap.seq, Some(android_snap));
+        android_t2
+            .tap(&Target::Ref {
+                r#ref: "e2".to_string(),
+                seq: Some(1),
+            })
+            .expect("Android top 5% status-bar vision clock tick must not stale_ref");
+    }
+
+    #[test]
+    fn hybrid_continuity_tolerates_transient_ocr_fragment_disappearing_with_ax_anchors() {
+        let ax_party = sample_el(
+            "2 people",
+            None,
+            Some("party_btn"),
+            "Button",
+            [20, 180, 180, 44],
+        );
+        let ax_done = sample_el("Done", None, Some("done_btn"), "Button", [340, 110, 70, 36]);
+        let slot_7pm = vision_text_el("7:00 PM", [160, 420, 110, 38]);
+        let transient_di = vision_text_el("DI", [390, 310, 24, 18]);
+
+        let mut turn1 = InteractEngine::new(ios_hybrid_backend(vec![
+            ax_party.clone(),
+            ax_done.clone(),
+            slot_7pm.clone(),
+            transient_di,
+        ]));
+        let snap1 = turn1.state().expect("turn1 snapshot");
+
+        let mut turn2_vision = InteractEngine::new(ios_hybrid_backend(vec![
+            ax_party.clone(),
+            ax_done.clone(),
+            slot_7pm.clone(),
+        ]));
+        turn2_vision.restore_persisted(snap1.seq, Some(snap1.clone()));
+        let tapped_vision = turn2_vision
+            .tap(&Target::Ref {
+                r#ref: "e2".to_string(),
+                seq: Some(snap1.seq),
+            })
+            .expect("single transient OCR fragment disappearing must not stale_ref vision ref");
+        assert_eq!(tapped_vision.point, Point { x: 215, y: 439 });
+
+        let mut turn2_ax =
+            InteractEngine::new(ios_hybrid_backend(vec![ax_party, ax_done, slot_7pm]));
+        turn2_ax.restore_persisted(snap1.seq, Some(snap1));
+        let tapped_ax = turn2_ax
+            .tap(&Target::Ref {
+                r#ref: "e1".to_string(),
+                seq: Some(1),
+            })
+            .expect("single transient OCR fragment disappearing must not stale_ref AX ref");
+        assert_eq!(tapped_ax.point, Point { x: 375, y: 128 });
+    }
+
+    #[test]
+    fn hybrid_continuity_rejects_replaced_visual_hash_target_changes_and_ax_drift() {
+        let ax_home = sample_el("Home", None, Some("ax.home"), "Button", [16, 100, 100, 36]);
+        let icon_a = vision_icon_el([140, 260, 48, 48], "vh:1111222233334444");
+        let icon_b = vision_icon_el([140, 260, 48, 48], "vh:9999aaaabbbbcccc");
+        let slot_7pm = vision_text_el("7:00 PM", [160, 420, 110, 38]);
+
+        let mut turn1 = InteractEngine::new(ios_hybrid_backend(vec![
+            ax_home.clone(),
+            icon_a.clone(),
+            slot_7pm.clone(),
+        ]));
+        let snap1 = turn1.state().expect("turn1 snapshot");
+
+        let mut turn2_hash = InteractEngine::new(ios_hybrid_backend(vec![
+            ax_home.clone(),
+            icon_b,
+            slot_7pm.clone(),
+        ]));
+        turn2_hash.restore_persisted(snap1.seq, Some(snap1.clone()));
+        assert!(
+            matches!(
+                turn2_hash.tap(&Target::Ref {
+                    r#ref: "e1".to_string(),
+                    seq: Some(snap1.seq),
+                }),
+                Err(InteractError::StaleRef(_))
+            ),
+            "replaced unlabeled icon vh hash must fire StaleRef"
+        );
+
+        let slot_730 = vision_text_el("7:30 PM", [160, 420, 110, 38]);
+        let mut turn2_text = InteractEngine::new(ios_hybrid_backend(vec![
+            ax_home.clone(),
+            icon_a.clone(),
+            slot_730,
+        ]));
+        turn2_text.restore_persisted(snap1.seq, Some(snap1.clone()));
+        assert!(
+            matches!(
+                turn2_text.tap(&Target::Ref {
+                    r#ref: "e2".to_string(),
+                    seq: Some(snap1.seq),
+                }),
+                Err(InteractError::StaleRef(_))
+            ),
+            "target vision text change must fire StaleRef"
+        );
+
+        let slot_moved = vision_text_el("7:00 PM", [163, 420, 110, 38]);
+        let mut turn2_frame = InteractEngine::new(ios_hybrid_backend(vec![
+            ax_home.clone(),
+            icon_a.clone(),
+            slot_moved,
+        ]));
+        turn2_frame.restore_persisted(snap1.seq, Some(snap1.clone()));
+        assert!(
+            matches!(
+                turn2_frame.tap(&Target::Ref {
+                    r#ref: "e2".to_string(),
+                    seq: Some(snap1.seq),
+                }),
+                Err(InteractError::StaleRef(_))
+            ),
+            "target vision frame shift > 2px must fire StaleRef"
+        );
+
+        let ax_changed = sample_el("Back", None, Some("ax.home"), "Button", [16, 100, 100, 36]);
+        let mut turn2_ax =
+            InteractEngine::new(ios_hybrid_backend(vec![ax_changed, icon_a, slot_7pm]));
+        turn2_ax.restore_persisted(snap1.seq, Some(snap1));
+        assert!(
+            matches!(
+                turn2_ax.tap(&Target::Ref {
+                    r#ref: "e2".to_string(),
+                    seq: Some(1),
+                }),
+                Err(InteractError::StaleRef(_))
+            ),
+            "native AX element change must fire StaleRef even when target vision control is unchanged"
+        );
+    }
+
+    #[test]
+    fn hybrid_continuity_rejects_material_vision_drift_and_enforces_empty_ax_threshold() {
+        let ax_anchor = sample_el("Done", None, Some("done_btn"), "Button", [340, 110, 70, 36]);
+        let v0 = vision_text_el("7:00 PM", [40, 300, 100, 36]);
+        let v1 = vision_text_el("7:15 PM", [160, 300, 100, 36]);
+        let v2 = vision_text_el("7:30 PM", [280, 300, 100, 36]);
+        let v3 = vision_text_el("7:45 PM", [40, 360, 100, 36]);
+
+        let mut turn1_ax = InteractEngine::new(ios_hybrid_backend(vec![
+            ax_anchor.clone(),
+            v0.clone(),
+            v1.clone(),
+            v2.clone(),
+            v3.clone(),
+        ]));
+        let snap_ax = turn1_ax.state().expect("turn1 with AX");
+
+        let mut turn2_ax_drift = InteractEngine::new(ios_hybrid_backend(vec![
+            ax_anchor.clone(),
+            v0.clone(),
+            v1.clone(),
+        ]));
+        turn2_ax_drift.restore_persisted(snap_ax.seq, Some(snap_ax.clone()));
+        assert!(
+            matches!(
+                turn2_ax_drift.tap(&Target::Ref {
+                    r#ref: "e1".to_string(),
+                    seq: Some(snap_ax.seq),
+                }),
+                Err(InteractError::StaleRef(_))
+            ),
+            "50% non-target vision churn (>25% and >1 diff) must fire StaleRef"
+        );
+
+        let mut turn2_ax_minor = InteractEngine::new(ios_hybrid_backend(vec![
+            ax_anchor,
+            v0.clone(),
+            v1.clone(),
+            v2.clone(),
+        ]));
+        turn2_ax_minor.restore_persisted(snap_ax.seq, Some(snap_ax));
+        turn2_ax_minor
+            .tap(&Target::Ref {
+                r#ref: "e1".to_string(),
+                seq: Some(1),
+            })
+            .expect("25% non-target vision churn (3/4 matched) must remain continuous");
+
+        let mut turn1_no_ax_pair =
+            InteractEngine::new(ios_hybrid_backend(vec![v0.clone(), v1.clone()]));
+        let snap_no_ax_pair = turn1_no_ax_pair.state().expect("turn1 no AX pair");
+        let mut turn2_no_ax_pair = InteractEngine::new(ios_hybrid_backend(vec![v0.clone()]));
+        turn2_no_ax_pair.restore_persisted(snap_no_ax_pair.seq, Some(snap_no_ax_pair));
+        assert!(
+            matches!(
+                turn2_no_ax_pair.tap(&Target::Ref {
+                    r#ref: "e0".to_string(),
+                    seq: Some(1),
+                }),
+                Err(InteractError::StaleRef(_))
+            ),
+            "without native AX anchors, 1 of 2 vision elements disappearing (50% churn) must fire StaleRef"
+        );
+
+        let mut turn1_no_ax_quad = InteractEngine::new(ios_hybrid_backend(vec![
+            v0.clone(),
+            v1.clone(),
+            v2.clone(),
+            v3,
+        ]));
+        let snap_no_ax_quad = turn1_no_ax_quad.state().expect("turn1 no AX quad");
+
+        let mut turn2_no_ax_quad_ok =
+            InteractEngine::new(ios_hybrid_backend(vec![v0.clone(), v1.clone(), v2]));
+        turn2_no_ax_quad_ok.restore_persisted(snap_no_ax_quad.seq, Some(snap_no_ax_quad.clone()));
+        turn2_no_ax_quad_ok
+            .tap(&Target::Ref {
+                r#ref: "e0".to_string(),
+                seq: Some(1),
+            })
+            .expect("without AX anchors, 3 of 4 matched vision elements must remain continuous");
+
+        let mut turn2_no_ax_quad_drift = InteractEngine::new(ios_hybrid_backend(vec![v0, v1]));
+        turn2_no_ax_quad_drift.restore_persisted(snap_no_ax_quad.seq, Some(snap_no_ax_quad));
+        assert!(
+            matches!(
+                turn2_no_ax_quad_drift.tap(&Target::Ref {
+                    r#ref: "e0".to_string(),
+                    seq: Some(1),
+                }),
+                Err(InteractError::StaleRef(_))
+            ),
+            "without AX anchors, 2 of 4 vision elements disappearing must fire StaleRef"
         );
     }
 }
