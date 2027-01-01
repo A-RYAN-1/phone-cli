@@ -877,6 +877,36 @@ fn swipe_and_scroll_geometry_math_is_consistent() {
 }
 
 #[test]
+fn scroll_and_swipe_clamp_away_from_system_gesture_insets() {
+    let pixel9 = ScreenSize::new(1080, 2424);
+
+    let (up_start, up_end) = scroll_points_for_direction(Direction::Up, pixel9, 0.9);
+    assert_eq!(up_start, Point { x: 540, y: 364 });
+    assert_eq!(up_end, Point { x: 540, y: 2060 });
+
+    let (down_start, down_end) = scroll_points_for_direction(Direction::Down, pixel9, 0.9);
+    assert_eq!(down_start, Point { x: 540, y: 2060 });
+    assert_eq!(down_end, Point { x: 540, y: 364 });
+
+    let (left_start, left_end) = scroll_points_for_direction(Direction::Left, pixel9, 0.9);
+    assert_eq!(left_start, Point { x: 162, y: 1212 });
+    assert_eq!(left_end, Point { x: 918, y: 1212 });
+
+    let (right_start, right_end) = scroll_points_for_direction(Direction::Right, pixel9, 0.9);
+    assert_eq!(right_start, Point { x: 918, y: 1212 });
+    assert_eq!(right_end, Point { x: 162, y: 1212 });
+
+    let landscape = ScreenSize::new(2424, 1080);
+    let (land_start, land_end) = scroll_points_for_direction(Direction::Up, landscape, 0.9);
+    assert_eq!(land_start, Point { x: 1212, y: 162 });
+    assert_eq!(land_end, Point { x: 1212, y: 918 });
+
+    let (tiny_start, tiny_end) =
+        swipe_points_for_direction(Direction::Up, ScreenSize::new(1, 1), 0.95);
+    assert!(tiny_start.y > tiny_end.y);
+}
+
+#[test]
 fn session_persistence_and_locking_work_atomically() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let key = default_session_key(false, Platform::Android, "192.168.1.10:5555");
@@ -29116,4 +29146,107 @@ fn doctor_ios_runs_within_1mib_thread_stack() {
         checks.iter().any(|c| c["id"] == json!("ios.native")),
         "expected ios.native check in doctor output: {checks:?}"
     );
+}
+
+#[test]
+fn snapshot_output_respects_android_drawing_order_for_bottom_sheets() {
+    let xml = r#"<hierarchy rotation="0">
+  <node class="androidx.coordinatorlayout.widget.CoordinatorLayout" package="com.example.maps" enabled="true" bounds="[0,0][1080,2400]">
+    <node class="android.widget.FrameLayout" resource-id="com.example.maps:id/place_sheet" package="com.example.maps" drawing-order="2" clickable="true" enabled="true" bounds="[0,400][1080,2300]">
+      <node class="android.widget.TextView" text="Ferry Building" package="com.example.maps" drawing-order="1" enabled="true" bounds="[48,460][520,560]" />
+      <node class="android.widget.Button" text="REVIEWS" package="com.example.maps" drawing-order="2" clickable="true" enabled="true" bounds="[300,620][560,740]" />
+      <node class="android.widget.Button" text="ABOUT" package="com.example.maps" drawing-order="3" clickable="true" enabled="true" bounds="[580,620][840,740]" />
+    </node>
+    <node class="android.widget.FrameLayout" resource-id="com.example.maps:id/map_controls" package="com.example.maps" drawing-order="1" enabled="true" bounds="[0,0][1080,2400]">
+      <node class="android.widget.Button" text="Map Search" package="com.example.maps" drawing-order="1" clickable="true" enabled="true" bounds="[48,140][1032,260]" />
+      <node class="android.widget.Button" text="Street view" package="com.example.maps" drawing-order="2" clickable="true" enabled="true" bounds="[30,440][560,600]" />
+      <node class="android.widget.Button" text="Location services disabled" package="com.example.maps" drawing-order="3" clickable="true" enabled="true" bounds="[260,600][880,780]" />
+    </node>
+  </node>
+</hierarchy>"#;
+
+    let raw = lusor_drivers::uiautomator::parse_uiautomator_snapshot(
+        xml,
+        Some(lusor_drivers::uiautomator::ScreenSize::new(1080, 2400)),
+    );
+    let screen = lusor_drivers::interact::SnapshotScreen {
+        seq: 1,
+        size: raw.size,
+        app: raw.app,
+        elements: raw
+            .elements
+            .into_iter()
+            .enumerate()
+            .map(|(idx, mut el)| {
+                el.r#ref = Some(format!("e{idx}"));
+                el
+            })
+            .collect(),
+        formatted: raw.formatted,
+    };
+
+    let compact = crate::output::format_snapshot_compact(&screen, false);
+    for fg in ["Ferry Building", "REVIEWS", "ABOUT", "Map Search"] {
+        let line = compact
+            .lines()
+            .find(|l| l.contains(fg))
+            .unwrap_or_else(|| panic!("missing line for {fg} in compact:\n{compact}"));
+        assert!(
+            !line.contains("occluded by"),
+            "foreground/visible control must not be marked occluded: {line}"
+        );
+    }
+    for bg in ["Street view", "Location services disabled"] {
+        let line = compact
+            .lines()
+            .find(|l| l.contains(bg))
+            .unwrap_or_else(|| panic!("missing line for {bg} in compact:\n{compact}"));
+        assert!(
+            line.contains("[occluded by "),
+            "covered background control must be marked occluded: {line}"
+        );
+    }
+
+    let md = crate::output::format_snapshot_markdown(&screen, false);
+    for fg in ["Ferry Building", "REVIEWS", "ABOUT", "Map Search"] {
+        let line = md
+            .lines()
+            .find(|l| l.contains(fg))
+            .unwrap_or_else(|| panic!("missing line for {fg} in markdown:\n{md}"));
+        assert!(
+            !line.contains("occluded by"),
+            "foreground/visible control must not be marked occluded in markdown: {line}"
+        );
+    }
+    for bg in ["Street view", "Location services disabled"] {
+        let line = md
+            .lines()
+            .find(|l| l.contains(bg))
+            .unwrap_or_else(|| panic!("missing line for {bg} in markdown:\n{md}"));
+        assert!(
+            line.contains("occluded by "),
+            "covered background control must be marked occluded in markdown: {line}"
+        );
+    }
+
+    let json_val = crate::output::snapshot_to_json(&screen, false);
+    let elems = json_val["elements"].as_array().expect("elements array");
+    let find_el = |text: &str| {
+        elems
+            .iter()
+            .find(|e| e.get("text").and_then(Value::as_str) == Some(text))
+            .unwrap_or_else(|| panic!("missing JSON element {text}"))
+    };
+    for fg in ["Ferry Building", "REVIEWS", "ABOUT", "Map Search"] {
+        assert!(
+            find_el(fg).get("occluded_by").is_none(),
+            "foreground JSON element {fg} must not carry occluded_by"
+        );
+    }
+    for bg in ["Street view", "Location services disabled"] {
+        assert!(
+            find_el(bg).get("occluded_by").is_some(),
+            "covered background JSON element {bg} must carry occluded_by"
+        );
+    }
 }

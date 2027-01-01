@@ -108,6 +108,9 @@ const DEFAULT_IOS_SCREEN: ScreenSize = ScreenSize {
     height: 844,
 };
 const DEFAULT_SCROLL_DURATION_MS: u32 = 350;
+// INVARIANT: Keep centered swipe/scroll endpoints inside [0.15, 0.85] so large amounts cannot trigger status-bar, nav-bar, or edge back gestures.
+const SWIPE_SAFE_VERTICAL_INSET: f64 = 0.15;
+const SWIPE_SAFE_HORIZONTAL_INSET: f64 = 0.15;
 
 /// Operating system variant reported on a local or cloud device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -441,7 +444,9 @@ pub fn attach_device_aliases(devices: &mut [UnifiedDevice], registry: &DeviceReg
 
 /// Computes `(start, end)` swipe points for a cardinal [`Direction`] on `screen`.
 ///
-/// A `swipe up` moves a finger from lower Y toward upper Y.
+/// A `swipe up` moves a finger from lower Y toward upper Y. Endpoints are clamped to
+/// `[0.15, 0.85]` on each axis so large amounts stay clear of system status-bar,
+/// navigation-bar, and edge back-gesture insets.
 #[must_use]
 pub fn swipe_points_for_direction(
     direction: Direction,
@@ -453,8 +458,8 @@ pub fn swipe_points_for_direction(
     let h = f64::from(screen.height.max(10));
     let cx = w * 0.5;
     let cy = h * 0.5;
-    let dx = (w * frac * 0.5).clamp(2.0, w * 0.45);
-    let dy = (h * frac * 0.5).clamp(2.0, h * 0.45);
+    let dx = (w * frac * 0.5).clamp(2.0, w * (0.5 - SWIPE_SAFE_HORIZONTAL_INSET));
+    let dy = (h * frac * 0.5).clamp(2.0, h * (0.5 - SWIPE_SAFE_VERTICAL_INSET));
 
     let (x1, y1, x2, y2) = match direction {
         Direction::Up => (cx, cy + dy, cx, cy - dy),

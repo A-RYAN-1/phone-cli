@@ -43,6 +43,9 @@ const CLEAR_FALLBACK_DEL_COUNT: usize = 200;
 const MAX_URL_CHARS: usize = 4_096;
 const DEFAULT_SWIPE_AMOUNT: f32 = 0.55;
 const DEFAULT_SWIPE_DURATION_MS: u32 = 300;
+// INVARIANT: Keep centered swipe endpoints inside [0.15, 0.85] so large amounts cannot trigger Android status-bar, nav-bar, or edge back gestures.
+const SWIPE_SAFE_VERTICAL_INSET: f64 = 0.15;
+const SWIPE_SAFE_HORIZONTAL_INSET: f64 = 0.15;
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 /// Maximum allowed text length in UTF-16 code units for `type` and `fill`.
 pub const MAX_TEXT_CHARS: usize = 8_192;
@@ -2690,7 +2693,8 @@ impl AdbClient {
     /// Performs a centered directional swipe scaled by `amount` of the display dimension.
     ///
     /// Reads display dimensions from [`Self::wm_size`], clamps `amount` to `0.1..=0.9`
-    /// (default `0.55`), and computes centered start and end points along the swipe axis:
+    /// (default `0.55`), and computes centered start and end points clamped to `[0.15, 0.85]`
+    /// along the swipe axis so gestures stay clear of status-bar, navigation-bar, and edge insets:
     /// - [`SwipeDirection::Up`] drags from a lower `y` to an upper `y` (scrolls content down).
     /// - [`SwipeDirection::Down`] drags from an upper `y` to a lower `y` (scrolls content up).
     /// - [`SwipeDirection::Left`] drags from a right `x` to a left `x`.
@@ -3026,12 +3030,22 @@ fn swipe_direction_points(
     let h = f64::from(screen.height);
     let cx = round_coord(w / 2.0, screen.width);
     let cy = round_coord(h / 2.0, screen.height);
-    let start_offset = 0.5 - frac / 2.0;
-    let end_offset = 0.5 + frac / 2.0;
-    let high_y = round_coord(h * start_offset, screen.height);
-    let low_y = round_coord(h * end_offset, screen.height);
-    let left_x = round_coord(w * start_offset, screen.width);
-    let right_x = round_coord(w * end_offset, screen.width);
+    let start_y_offset =
+        (0.5 - frac / 2.0).clamp(SWIPE_SAFE_VERTICAL_INSET, 1.0 - SWIPE_SAFE_VERTICAL_INSET);
+    let end_y_offset =
+        (0.5 + frac / 2.0).clamp(SWIPE_SAFE_VERTICAL_INSET, 1.0 - SWIPE_SAFE_VERTICAL_INSET);
+    let start_x_offset = (0.5 - frac / 2.0).clamp(
+        SWIPE_SAFE_HORIZONTAL_INSET,
+        1.0 - SWIPE_SAFE_HORIZONTAL_INSET,
+    );
+    let end_x_offset = (0.5 + frac / 2.0).clamp(
+        SWIPE_SAFE_HORIZONTAL_INSET,
+        1.0 - SWIPE_SAFE_HORIZONTAL_INSET,
+    );
+    let high_y = round_coord(h * start_y_offset, screen.height);
+    let low_y = round_coord(h * end_y_offset, screen.height);
+    let left_x = round_coord(w * start_x_offset, screen.width);
+    let right_x = round_coord(w * end_x_offset, screen.width);
 
     Ok(match direction {
         SwipeDirection::Up => (cx, low_y, cx, high_y),
@@ -4052,9 +4066,48 @@ exit 0"#,
             .collect();
         assert_eq!(swipes.len(), 4, "{calls}");
         assert!(swipes[0].ends_with("shell input swipe 540 1860 540 540 300"));
-        assert!(swipes[1].ends_with("shell input swipe 540 120 540 2280 450"));
+        assert!(swipes[1].ends_with("shell input swipe 540 360 540 2040 450"));
         assert!(swipes[2].ends_with("shell input swipe 594 1200 486 1200 300"));
         assert!(swipes[3].ends_with("shell input swipe 243 1200 837 1200 300"));
+    }
+
+    #[test]
+    fn swipe_direction_points_clamps_away_from_system_gesture_insets() {
+        let pixel9 = ScreenSize::new(1080, 2424);
+        assert_eq!(
+            swipe_direction_points(pixel9, SwipeDirection::Down, Some(0.9)).expect("down 0.9"),
+            (540, 364, 540, 2060)
+        );
+        assert_eq!(
+            swipe_direction_points(pixel9, SwipeDirection::Up, Some(0.9)).expect("up 0.9"),
+            (540, 2060, 540, 364)
+        );
+        assert_eq!(
+            swipe_direction_points(pixel9, SwipeDirection::Right, Some(0.9)).expect("right 0.9"),
+            (162, 1212, 918, 1212)
+        );
+        assert_eq!(
+            swipe_direction_points(pixel9, SwipeDirection::Left, Some(0.9)).expect("left 0.9"),
+            (918, 1212, 162, 1212)
+        );
+
+        let landscape = ScreenSize::new(2424, 1080);
+        assert_eq!(
+            swipe_direction_points(landscape, SwipeDirection::Down, Some(0.9))
+                .expect("landscape down 0.9"),
+            (1212, 162, 1212, 918)
+        );
+        assert_eq!(
+            swipe_direction_points(landscape, SwipeDirection::Right, Some(0.9))
+                .expect("landscape right 0.9"),
+            (364, 540, 2060, 540)
+        );
+
+        let screen = ScreenSize::new(1000, 2000);
+        assert_eq!(
+            swipe_direction_points(screen, SwipeDirection::Up, Some(0.5)).expect("up 0.5"),
+            (500, 1500, 500, 500)
+        );
     }
 
     #[cfg(unix)]

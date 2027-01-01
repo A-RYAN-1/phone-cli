@@ -568,7 +568,8 @@ fn occluder_rank(
     (interactive, std::cmp::Reverse(area), idx)
 }
 
-/// Returns the index of the best later element in preorder DFS that occludes `elements[idx]`'s
+/// Returns the index of the best later element in paint order (preorder DFS with Android
+/// sibling `drawing-order` applied by the hierarchy parsers) that occludes `elements[idx]`'s
 /// tap center, or `None` when the element is unobstructed.
 ///
 /// Only considers elements `j > idx` with positive-area frames that strictly contain
@@ -5562,5 +5563,113 @@ mod tests {
                 .all(|c| !matches!(c, Call::Tap(_))),
             "tap must not be dispatched when restored snapshot is stale"
         );
+    }
+
+    #[test]
+    fn compute_occluders_respects_android_sibling_drawing_order_and_persisted_reload() {
+        let mercari_style_xml = r#"<hierarchy rotation="0">
+  <node class="androidx.coordinatorlayout.widget.CoordinatorLayout" package="com.example.market" enabled="true" bounds="[0,0][1080,2400]">
+    <node class="android.widget.FrameLayout" resource-id="com.example.market:id/filter_sheet" package="com.example.market" drawing-order="2" clickable="true" enabled="true" bounds="[0,600][1080,2400]">
+      <node class="android.widget.Button" text="Sort by" package="com.example.market" drawing-order="1" clickable="true" enabled="true" bounds="[48,700][1032,840]" />
+      <node class="android.widget.Button" text="Apply filters" package="com.example.market" drawing-order="2" clickable="true" enabled="true" bounds="[48,2100][1032,2240]" />
+    </node>
+    <node class="android.widget.FrameLayout" resource-id="com.example.market:id/results" package="com.example.market" drawing-order="1" enabled="true" bounds="[0,0][1080,2400]">
+      <node class="android.widget.Button" text="Visible Header" package="com.example.market" drawing-order="1" clickable="true" enabled="true" bounds="[48,180][1032,300]" />
+      <node class="android.widget.Button" text="Covered Listing" package="com.example.market" drawing-order="2" clickable="true" enabled="true" bounds="[48,680][520,1040]" />
+    </node>
+  </node>
+</hierarchy>"#;
+        let size = ScreenSize::new(1080, 2400);
+        let raw = crate::uiautomator::parse_uiautomator_snapshot(mercari_style_xml, Some(size));
+        let screen_dims = Some((1080.0, 2400.0));
+        let fresh_occ = compute_occluders(&raw.elements, screen_dims);
+
+        let persisted = SnapshotScreen {
+            seq: 1,
+            size: raw.size,
+            app: raw.app.clone(),
+            elements: raw
+                .elements
+                .iter()
+                .enumerate()
+                .map(|(i, el)| {
+                    let mut stamped = el.clone();
+                    stamped.r#ref = Some(format!("e{i}"));
+                    stamped
+                })
+                .collect(),
+            formatted: raw.formatted.clone(),
+        };
+        let encoded = serde_json::to_string(&persisted).expect("serialize snapshot");
+        let reloaded: SnapshotScreen =
+            serde_json::from_str(&encoded).expect("deserialize snapshot");
+        let reloaded_occ = compute_occluders(&reloaded.elements, screen_dims);
+
+        let idx_of = |els: &[InteractElement], text: &str| {
+            els.iter()
+                .position(|el| el.text.as_deref() == Some(text))
+                .expect("element present")
+        };
+        assert_eq!(fresh_occ[idx_of(&raw.elements, "Sort by")], None);
+        assert_eq!(fresh_occ[idx_of(&raw.elements, "Apply filters")], None);
+        assert_eq!(fresh_occ[idx_of(&raw.elements, "Visible Header")], None);
+        assert!(fresh_occ[idx_of(&raw.elements, "Covered Listing")].is_some());
+        assert_eq!(
+            occluded_by_later_element(&raw.elements, screen_dims, idx_of(&raw.elements, "Sort by")),
+            None
+        );
+        assert_eq!(
+            occluded_by_later_element(
+                &raw.elements,
+                screen_dims,
+                idx_of(&raw.elements, "Covered Listing")
+            ),
+            fresh_occ[idx_of(&raw.elements, "Covered Listing")]
+        );
+        assert_eq!(reloaded_occ[idx_of(&reloaded.elements, "Sort by")], None);
+        assert_eq!(
+            reloaded_occ[idx_of(&reloaded.elements, "Apply filters")],
+            None
+        );
+        assert_eq!(
+            reloaded_occ[idx_of(&reloaded.elements, "Visible Header")],
+            None
+        );
+        assert!(reloaded_occ[idx_of(&reloaded.elements, "Covered Listing")].is_some());
+
+        let maps_style_xml = r#"<hierarchy rotation="0">
+  <node class="androidx.coordinatorlayout.widget.CoordinatorLayout" package="com.example.maps" enabled="true" bounds="[0,0][1080,2400]">
+    <node class="android.widget.FrameLayout" resource-id="com.example.maps:id/place_sheet" package="com.example.maps" drawing-order="2" clickable="true" enabled="true" bounds="[0,400][1080,2300]">
+      <node class="android.widget.TextView" text="Ferry Building" package="com.example.maps" drawing-order="1" enabled="true" bounds="[48,460][520,560]" />
+      <node class="android.widget.Button" text="REVIEWS" package="com.example.maps" drawing-order="2" clickable="true" enabled="true" bounds="[300,620][560,740]" />
+      <node class="android.widget.Button" text="ABOUT" package="com.example.maps" drawing-order="3" clickable="true" enabled="true" bounds="[580,620][840,740]" />
+    </node>
+    <node class="android.widget.FrameLayout" resource-id="com.example.maps:id/map_overlay" package="com.example.maps" drawing-order="1" enabled="true" bounds="[0,0][1080,2400]">
+      <node class="android.widget.Button" text="Street view" package="com.example.maps" drawing-order="1" clickable="true" enabled="true" bounds="[30,440][560,600]" />
+      <node class="android.widget.Button" text="Location services disabled" package="com.example.maps" drawing-order="2" clickable="true" enabled="true" bounds="[260,600][880,780]" />
+    </node>
+  </node>
+</hierarchy>"#;
+        let maps_raw = crate::uiautomator::parse_uiautomator_snapshot(maps_style_xml, Some(size));
+        let maps_occ = compute_occluders(&maps_raw.elements, screen_dims);
+        assert_eq!(maps_occ[idx_of(&maps_raw.elements, "Ferry Building")], None);
+        assert_eq!(maps_occ[idx_of(&maps_raw.elements, "REVIEWS")], None);
+        assert_eq!(maps_occ[idx_of(&maps_raw.elements, "ABOUT")], None);
+        assert!(maps_occ[idx_of(&maps_raw.elements, "Street view")].is_some());
+        assert!(maps_occ[idx_of(&maps_raw.elements, "Location services disabled")].is_some());
+
+        let equal_order_xml = r#"<hierarchy rotation="0">
+  <node class="android.widget.FrameLayout" package="com.example.app" enabled="true" bounds="[0,0][1080,2400]">
+    <node class="android.widget.Button" text="Lower Row" package="com.example.app" drawing-order="1" clickable="true" enabled="true" bounds="[48,2100][984,2240]" />
+    <node class="android.widget.Button" text="Sticky CTA" package="com.example.app" drawing-order="1" clickable="true" enabled="true" bounds="[0,2060][1080,2280]" />
+  </node>
+</hierarchy>"#;
+        let eq_raw = crate::uiautomator::parse_uiautomator_snapshot(equal_order_xml, Some(size));
+        let eq_occ = compute_occluders(&eq_raw.elements, screen_dims);
+        let lower_idx = idx_of(&eq_raw.elements, "Lower Row");
+        let sticky_idx = idx_of(&eq_raw.elements, "Sticky CTA");
+        assert!(lower_idx < sticky_idx);
+        assert_eq!(eq_occ[lower_idx], Some(sticky_idx));
+        assert_eq!(eq_occ[sticky_idx], None);
     }
 }

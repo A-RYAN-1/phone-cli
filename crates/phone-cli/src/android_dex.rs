@@ -27,7 +27,10 @@ use lusor_drivers::humanize::{
     SWIPE_CATCH_MAX_DURATION_MS, SWIPE_CATCH_MAX_HOLD_MS, SWIPE_CATCH_MIN_HOLD_MS,
 };
 use lusor_drivers::interact::{InteractElement, RawScreen};
-use lusor_drivers::uiautomator::{recover_control_names, ScreenSize};
+use lusor_drivers::uiautomator::{
+    apply_paint_order_permutation, paint_order_permutation_for_flat_nodes, recover_control_names,
+    ScreenSize,
+};
 use lusor_format::{
     format_elements, Bounds, FormatOptions, NodeFlags, NodeRange, NodeRow, ScrollAxis,
     StructuredNode,
@@ -1951,6 +1954,7 @@ pub fn parse_dex_capture_to_raw_screen(capture: &Value) -> Result<RawScreen, And
     })?;
 
     let mut structured_nodes: Vec<StructuredNode> = Vec::with_capacity(raw_nodes.len());
+    let mut window_layers: Vec<Option<i64>> = Vec::with_capacity(raw_nodes.len());
     let mut pkg_counts: HashMap<String, usize> = HashMap::new();
     let mut node_pkg_counts: HashMap<String, usize> = HashMap::new();
     let mut node_system_ui_count: usize = 0;
@@ -2106,7 +2110,8 @@ pub fn parse_dex_capture_to_raw_screen(capture: &Value) -> Result<RawScreen, And
             drawing_order: node_obj
                 .get("drawing_order")
                 .and_then(Value::as_u64)
-                .and_then(|v| u32::try_from(v).ok()),
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|&order_val| order_val > 0),
             item_count: node_obj
                 .get("item_count")
                 .and_then(Value::as_u64)
@@ -2124,6 +2129,7 @@ pub fn parse_dex_capture_to_raw_screen(capture: &Value) -> Result<RawScreen, And
                 .and_then(Value::as_bool)
                 .filter(|&v| v),
         });
+        window_layers.push(node_obj.get("window_layer").and_then(Value::as_i64));
     }
 
     let app = obj
@@ -2149,11 +2155,19 @@ pub fn parse_dex_capture_to_raw_screen(capture: &Value) -> Result<RawScreen, And
 
     // As in `parse_uiautomator_snapshot`: selectors keep the original elements, and
     // recovered names go only into the display tree.
-    let elements = structured_nodes
+    let mut elements: Vec<InteractElement> = structured_nodes
         .iter()
         .map(InteractElement::from_structured_node)
         .collect();
     recover_control_names(&mut structured_nodes, size);
+    let layers = window_layers
+        .iter()
+        .any(Option::is_some)
+        .then_some(window_layers.as_slice());
+    if let Some(perm) = paint_order_permutation_for_flat_nodes(&structured_nodes, layers) {
+        apply_paint_order_permutation(&mut structured_nodes, &perm);
+        apply_paint_order_permutation(&mut elements, &perm);
+    }
     let formatted = format_elements(&structured_nodes, &FormatOptions::default());
 
     Ok(RawScreen {
@@ -3297,5 +3311,155 @@ mod tests {
         let sys_raw = parse_dex_capture_to_raw_screen(&systemui_only_capture)
             .expect("parse systemui fallback");
         assert_eq!(sys_raw.app.as_deref(), Some("com.android.systemui"));
+    }
+
+    #[test]
+    fn dex_capture_reorders_sibling_drawing_order_for_occlusion() {
+        let sheet_capture = json!({
+            "package_name": "com.example.maps",
+            "screen_dimensions": { "width": 1080, "height": 2400 },
+            "nodes": [
+                {
+                    "stable_id": "node_001",
+                    "class_name": "androidx.coordinatorlayout.widget.CoordinatorLayout",
+                    "bounds": { "left": 0, "top": 0, "right": 1080, "bottom": 2400 },
+                    "depth": 0,
+                    "visibility_pct": 100,
+                    "flags": { "enabled": true }
+                },
+                {
+                    "stable_id": "node_002",
+                    "class_name": "android.widget.FrameLayout",
+                    "resource_id": "com.example.maps:id/place_sheet",
+                    "bounds": { "left": 0, "top": 400, "right": 1080, "bottom": 2300 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "drawing_order": 2,
+                    "flags": { "clickable": true, "enabled": true }
+                },
+                {
+                    "stable_id": "node_003",
+                    "class_name": "android.widget.TextView",
+                    "text": "Ferry Building",
+                    "bounds": { "left": 48, "top": 460, "right": 520, "bottom": 560 },
+                    "depth": 2,
+                    "visibility_pct": 100,
+                    "drawing_order": 1,
+                    "flags": { "enabled": true }
+                },
+                {
+                    "stable_id": "node_004",
+                    "class_name": "android.widget.Button",
+                    "text": "REVIEWS",
+                    "bounds": { "left": 300, "top": 620, "right": 560, "bottom": 740 },
+                    "depth": 2,
+                    "visibility_pct": 100,
+                    "drawing_order": 2,
+                    "flags": { "clickable": true, "enabled": true }
+                },
+                {
+                    "stable_id": "node_005",
+                    "class_name": "android.widget.FrameLayout",
+                    "resource_id": "com.example.maps:id/map_controls",
+                    "bounds": { "left": 0, "top": 0, "right": 1080, "bottom": 2400 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "drawing_order": 1,
+                    "flags": { "enabled": true }
+                },
+                {
+                    "stable_id": "node_006",
+                    "class_name": "android.widget.Button",
+                    "text": "Street view",
+                    "bounds": { "left": 30, "top": 440, "right": 560, "bottom": 600 },
+                    "depth": 2,
+                    "visibility_pct": 100,
+                    "drawing_order": 1,
+                    "flags": { "clickable": true, "enabled": true },
+                    "row": { "index": 0, "count": 2, "list": "node_005" }
+                }
+            ]
+        });
+
+        let raw = parse_dex_capture_to_raw_screen(&sheet_capture).expect("parse sheet capture");
+        let occ = lusor_drivers::interact::compute_occluders(&raw.elements, Some((1080.0, 2400.0)));
+        let idx_of = |text: &str| {
+            raw.elements
+                .iter()
+                .position(|el| el.text.as_deref() == Some(text))
+                .expect("element present")
+        };
+        assert!(idx_of("Street view") < idx_of("Ferry Building"));
+        assert_eq!(occ[idx_of("Ferry Building")], None);
+        assert_eq!(occ[idx_of("REVIEWS")], None);
+        assert!(occ[idx_of("Street view")].is_some());
+        let formatted_lines = raw
+            .formatted
+            .as_deref()
+            .expect("formatted output")
+            .lines()
+            .filter(|line| !line.starts_with("Text escapes: "))
+            .count();
+        assert_eq!(formatted_lines, raw.elements.len());
+    }
+
+    #[test]
+    fn dex_capture_reorders_multi_root_window_layer_for_occlusion() {
+        let layered_capture = json!({
+            "package_name": "com.example.app",
+            "screen_dimensions": { "width": 1080, "height": 2400 },
+            "nodes": [
+                {
+                    "stable_id": "node_001",
+                    "class_name": "android.widget.FrameLayout",
+                    "bounds": { "left": 40, "top": 600, "right": 1040, "bottom": 1200 },
+                    "depth": 0,
+                    "visibility_pct": 100,
+                    "window_layer": 2,
+                    "flags": { "clickable": true, "enabled": true }
+                },
+                {
+                    "stable_id": "node_002",
+                    "class_name": "android.widget.Button",
+                    "text": "Dialog OK",
+                    "bounds": { "left": 200, "top": 800, "right": 880, "bottom": 960 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "flags": { "clickable": true, "enabled": true }
+                },
+                {
+                    "stable_id": "node_003",
+                    "class_name": "android.widget.FrameLayout",
+                    "bounds": { "left": 0, "top": 0, "right": 1080, "bottom": 2400 },
+                    "depth": 0,
+                    "visibility_pct": 100,
+                    "window_layer": 1,
+                    "flags": { "enabled": true }
+                },
+                {
+                    "stable_id": "node_004",
+                    "class_name": "android.widget.Button",
+                    "text": "Background Button",
+                    "bounds": { "left": 180, "top": 780, "right": 900, "bottom": 980 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "flags": { "clickable": true, "enabled": true }
+                }
+            ]
+        });
+        let layered =
+            parse_dex_capture_to_raw_screen(&layered_capture).expect("parse layered capture");
+        let layered_occ =
+            lusor_drivers::interact::compute_occluders(&layered.elements, Some((1080.0, 2400.0)));
+        let layered_idx = |text: &str| {
+            layered
+                .elements
+                .iter()
+                .position(|el| el.text.as_deref() == Some(text))
+                .expect("layered element present")
+        };
+        assert!(layered_idx("Background Button") < layered_idx("Dialog OK"));
+        assert_eq!(layered_occ[layered_idx("Dialog OK")], None);
+        assert!(layered_occ[layered_idx("Background Button")].is_some());
     }
 }
