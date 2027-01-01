@@ -2010,6 +2010,119 @@ do {
 }
 "#;
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn apple_vision_helper_binary_name() -> String {
+    let hash = sha256_bytes_hex(APPLE_VISION_SWIFT_HELPER.as_bytes());
+    format!("apple_vision_ocr_{}", &hash[..16])
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn is_missing_apple_dev_tools_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("no developer tools")
+        || lower.contains("xcode-select")
+        || lower.contains("agreeing to the xcode")
+}
+
+#[cfg(target_os = "macos")]
+fn is_valid_cached_helper_binary(path: &Path) -> Result<bool, CliError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let Some(meta) = check_not_symlink(path, "vision helper binary")? else {
+        return Ok(false);
+    };
+    if !meta.is_file() {
+        return Ok(false);
+    }
+    let Some(my_uid) = current_effective_uid() else {
+        return Ok(false);
+    };
+    let mode = meta.permissions().mode();
+    Ok(meta.uid() == my_uid && (mode & 0o077) == 0 && (mode & 0o100) != 0)
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_or_compile_apple_vision_helper(
+    helper_dir: &Path,
+    script_path: &Path,
+) -> Result<Option<PathBuf>, CliError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin_path = helper_dir.join(apple_vision_helper_binary_name());
+    if is_valid_cached_helper_binary(&bin_path)? {
+        return Ok(Some(bin_path));
+    }
+
+    let swiftc = if Path::new("/usr/bin/swiftc").is_file() {
+        Some(PathBuf::from("/usr/bin/swiftc"))
+    } else {
+        find_executable_on_path("swiftc")
+    };
+    let Some(swiftc) = swiftc else {
+        return Ok(None);
+    };
+
+    let seq = VISION_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let staging_bin = helper_dir.join(format!(
+        ".apple_vision_ocr.tmp.{}.{seq}",
+        std::process::id()
+    ));
+    let compile_args = vec![
+        "-Onone".to_string(),
+        "-o".to_string(),
+        staging_bin.to_string_lossy().into_owned(),
+        script_path.to_string_lossy().into_owned(),
+    ];
+    let compile_out = run_command_bounded(
+        &swiftc,
+        &compile_args,
+        VISION_TOOL_TIMEOUT,
+        MAX_VISION_STDOUT_BYTES,
+        MAX_VISION_STDERR_BYTES,
+    );
+    match compile_out {
+        Ok(out) if out.status.success() => {
+            if check_not_symlink(&staging_bin, "vision helper staging binary")?.is_none() {
+                return Ok(None);
+            }
+            if let Err(err) = fs::set_permissions(&staging_bin, fs::Permissions::from_mode(0o700)) {
+                let _ = fs::remove_file(&staging_bin);
+                return Err(CliError::runtime(
+                    "io_error",
+                    format!("failed setting permissions on apple-vision helper: {err}"),
+                ));
+            }
+            check_not_symlink(&bin_path, "vision helper binary")?;
+            if fs::rename(&staging_bin, &bin_path).is_err() {
+                let _ = fs::remove_file(&staging_bin);
+                if is_valid_cached_helper_binary(&bin_path)? {
+                    return Ok(Some(bin_path));
+                }
+                return Ok(None);
+            }
+            Ok(Some(bin_path))
+        }
+        Ok(out) => {
+            let _ = fs::remove_file(&staging_bin);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if is_missing_apple_dev_tools_error(&stderr) {
+                return Err(CliError::runtime(
+                    "vision_unavailable",
+                    format!("apple-vision compiler unavailable: {}", stderr.trim()),
+                ));
+            }
+            Ok(None)
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&staging_bin);
+            if err.code == "vision_timeout" {
+                return Err(err);
+            }
+            Ok(None)
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn run_apple_vision_ocr(
     png_bytes: &[u8],
@@ -2017,31 +2130,39 @@ fn run_apple_vision_ocr(
     img_h: u32,
     cache_dir: &Path,
 ) -> Result<Vec<VisionBox>, CliError> {
-    let swift = if Path::new("/usr/bin/swift").is_file() {
-        PathBuf::from("/usr/bin/swift")
-    } else {
-        find_executable_on_path("swift").ok_or_else(|| {
-            CliError::runtime("vision_unavailable", "swift runtime not found on macOS")
-        })?
-    };
-
     let helper_dir = resolve_dir_path(cache_dir).join("helpers");
     ensure_private_dir(&helper_dir, "vision helper directory")?;
     let script_path = helper_dir.join("apple_vision_ocr.swift");
     write_private_regular_file(&script_path, APPLE_VISION_SWIFT_HELPER.as_bytes())?;
 
+    let compiled_bin = resolve_or_compile_apple_vision_helper(&helper_dir, &script_path)?;
     let tmp_png = PrivateTempFile::write_in(&helper_dir, "frame", "png", png_bytes)?;
-    let args = vec![
-        script_path.to_string_lossy().into_owned(),
-        tmp_png.path.to_string_lossy().into_owned(),
-    ];
-    let out = run_command_bounded(
-        &swift,
-        &args,
-        VISION_TOOL_TIMEOUT,
-        MAX_VISION_STDOUT_BYTES,
-        MAX_VISION_STDERR_BYTES,
-    )?;
+    let tmp_png_arg = tmp_png.path.to_string_lossy().into_owned();
+    let out = if let Some(bin_path) = compiled_bin {
+        run_command_bounded(
+            &bin_path,
+            &[tmp_png_arg],
+            VISION_TOOL_TIMEOUT,
+            MAX_VISION_STDOUT_BYTES,
+            MAX_VISION_STDERR_BYTES,
+        )?
+    } else {
+        let swift = if Path::new("/usr/bin/swift").is_file() {
+            PathBuf::from("/usr/bin/swift")
+        } else {
+            find_executable_on_path("swift").ok_or_else(|| {
+                CliError::runtime("vision_unavailable", "swift runtime not found on macOS")
+            })?
+        };
+        let args = vec![script_path.to_string_lossy().into_owned(), tmp_png_arg];
+        run_command_bounded(
+            &swift,
+            &args,
+            VISION_TOOL_TIMEOUT,
+            MAX_VISION_STDOUT_BYTES,
+            MAX_VISION_STDERR_BYTES,
+        )?
+    };
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(CliError::runtime(
@@ -2496,7 +2617,7 @@ pub fn detect_contrast_ui_boxes(img: &RgbaImage) -> Vec<VisionBox> {
 
     let mut edge_strength = vec![0u16; gw * gh];
     let mut edge_mask = vec![false; gw * gh];
-    let edge_threshold: u16 = 44;
+    let edge_threshold: u16 = 72;
 
     for gy in 0..gh {
         for gx in 0..gw {
@@ -2602,6 +2723,12 @@ pub fn detect_contrast_ui_boxes(img: &RgbaImage) -> Vec<VisionBox> {
             let tight_top = min_y.saturating_add(dilate_r).min(max_y);
             let tight_right = max_x.saturating_sub(dilate_r).max(tight_left);
             let tight_bottom = max_y.saturating_sub(dilate_r).max(tight_top);
+            let grid_cols = tight_right.saturating_sub(tight_left).saturating_add(1);
+            let grid_rows = tight_bottom.saturating_sub(tight_top).saturating_add(1);
+            let perimeter_grid = grid_cols.saturating_add(grid_rows).saturating_mul(2);
+            if edge_pixels.saturating_mul(4) < perimeter_grid {
+                continue;
+            }
 
             let box_left = i32::try_from(
                 u32::try_from(tight_left)
@@ -2643,7 +2770,7 @@ pub fn detect_contrast_ui_boxes(img: &RgbaImage) -> Vec<VisionBox> {
                 continue;
             }
             let aspect = (f64::from(bw) / f64::from(bh)).max(f64::from(bh) / f64::from(bw));
-            if aspect > 14.0 {
+            if aspect > 14.0 || (aspect > 8.0 && bw.min(bh) < 24) {
                 continue;
             }
 
@@ -2734,6 +2861,122 @@ pub fn box_iou(a: Frame, b: Frame) -> f64 {
     } else {
         (inter / union).clamp(0.0, 1.0)
     }
+}
+
+fn intersection_area(a: Frame, b: Frame) -> f64 {
+    let [ax, ay, aw, ah] = a;
+    let [bx, by, bw, bh] = b;
+    if aw <= 0 || ah <= 0 || bw <= 0 || bh <= 0 {
+        return 0.0;
+    }
+    let ix1 = i64::from(ax).max(i64::from(bx));
+    let iy1 = i64::from(ay).max(i64::from(by));
+    let ix2 = (i64::from(ax) + i64::from(aw)).min(i64::from(bx) + i64::from(bw));
+    let iy2 = (i64::from(ay) + i64::from(ah)).min(i64::from(by) + i64::from(bh));
+    if ix2 <= ix1 || iy2 <= iy1 {
+        return 0.0;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    {
+        ((ix2 - ix1) * (iy2 - iy1)) as f64
+    }
+}
+
+fn is_generic_layout_or_scroll_container(class: &str) -> bool {
+    let lower = class.to_ascii_lowercase();
+    lower.contains("framelayout")
+        || lower.contains("linearlayout")
+        || lower.contains("relativelayout")
+        || lower.contains("constraintlayout")
+        || lower.contains("coordinatorlayout")
+        || lower.contains("scrollview")
+        || lower.contains("recyclerview")
+        || lower.contains("listview")
+        || lower.contains("gridview")
+        || lower.contains("viewpager")
+        || lower.contains("drawerlayout")
+        || lower.contains("viewgroup")
+        || lower.contains("webview")
+        || lower.contains("composeview")
+}
+
+fn is_ax_visual_leaf_class(class: &str) -> bool {
+    let lower = class.to_ascii_lowercase();
+    lower.contains("textview")
+        || lower.contains("imageview")
+        || lower.contains("imagebutton")
+        || lower.contains("button")
+        || lower.contains("edittext")
+        || lower.contains("spinner")
+        || lower.contains("checkbox")
+        || lower.contains("switch")
+        || lower.contains("radiobutton")
+        || lower.contains("seekbar")
+        || lower.contains("progressbar")
+        || lower.contains("xcuielementtypeimage")
+        || lower.contains("xcuielementtypestatictext")
+        || lower.contains("xcuielementtypeicon")
+}
+
+fn is_system_bar_contrast_box(bounds: Frame, screen: ScreenSize) -> bool {
+    if screen.height < 600 || screen.width < 360 || bounds[2] <= 0 || bounds[3] <= 0 {
+        return false;
+    }
+    let screen_h = f64::from(screen.height);
+    let top = f64::from(bounds[1]);
+    let bottom = f64::from(bounds[1].saturating_add(bounds[3]));
+    bottom <= screen_h * 0.045 || top >= screen_h * 0.975
+}
+
+fn contrast_box_covered_by_ax(
+    cand: Frame,
+    ax: &InteractElement,
+    ax_native_interactive: bool,
+    screen: ScreenSize,
+) -> bool {
+    let [_, _, cw, ch] = cand;
+    let [_, _, aw, ah] = ax.frame;
+    if cw <= 0 || ch <= 0 || aw <= 0 || ah <= 0 || screen.width == 0 || screen.height == 0 {
+        return false;
+    }
+    let screen_area = f64::from(screen.width) * f64::from(screen.height);
+    let cand_area = f64::from(cw) * f64::from(ch);
+    let ax_area = f64::from(aw) * f64::from(ah);
+    let ax_area_ratio = ax_area / screen_area;
+    if ax_area_ratio > 0.45 {
+        return false;
+    }
+
+    let generic_container = is_generic_layout_or_scroll_container(&ax.class);
+    let ax_labeled = ax.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+        || ax.desc.as_deref().is_some_and(|d| !d.trim().is_empty());
+    let ax_interactive =
+        !generic_container && (ax_native_interactive || crate::output::is_element_interactive(ax));
+    let ax_clickable_card = ax.clickable && ax.disabled != Some(true) && ax_area_ratio <= 0.35;
+    let ax_visual_leaf = is_ax_visual_leaf_class(&ax.class);
+    let ax_named_region = ax.id.is_some() && !generic_container && ax_area_ratio <= 0.25;
+    let ax_small_view = ax.class == "android.view.View" && ax_area_ratio <= 0.12;
+    if !(ax_labeled
+        || ax_interactive
+        || ax_clickable_card
+        || ax_visual_leaf
+        || ax_named_region
+        || ax_small_view)
+    {
+        return false;
+    }
+
+    let inter = intersection_area(cand, ax.frame);
+    if inter <= 0.0 {
+        return false;
+    }
+    let cand_cov = inter / cand_area;
+    let ax_cov = inter / ax_area;
+    box_iou(cand, ax.frame) >= 0.25
+        || cand_cov >= 0.50
+        || (center_inside(cand, ax.frame) && cand_cov >= 0.25)
+        || ax_cov >= 0.55
+        || (center_inside(ax.frame, cand) && ax_cov >= 0.30)
 }
 
 fn is_strongly_contained(inner: Frame, outer: Frame, min_ratio: f64) -> bool {
@@ -3001,14 +3244,40 @@ pub fn fuse_ax_and_vision_with_image(
             .then_with(|| a.bounds[0].cmp(&b.bounds[0]))
     });
 
+    let native_ax_flags = ax_screen.formatted.as_deref().and_then(|formatted| {
+        crate::output::parse_formatted_interactivity_for_elements(formatted, &ax_screen.elements)
+    });
+
     let mut accepted: Vec<VisionBox> = Vec::new();
     let mut deduplicated_count = 0usize;
 
     for cand in scaled_candidates {
         let cand_norm = cand.text.as_deref().map(normalize_vision_text);
+        let is_unlabeled_contrast = cand.source == "contrast-ui-box" && cand.text.is_none();
 
-        let duplicates_ax = ax_screen.elements.iter().any(|ax| {
+        if is_unlabeled_contrast
+            && ax_count > 0
+            && is_system_bar_contrast_box(cand.bounds, target_size)
+        {
+            deduplicated_count += 1;
+            continue;
+        }
+
+        let duplicates_ax = ax_screen.elements.iter().enumerate().any(|(ax_idx, ax)| {
             if box_iou(cand.bounds, ax.frame) >= iou_threshold {
+                return true;
+            }
+            if is_unlabeled_contrast
+                && contrast_box_covered_by_ax(
+                    cand.bounds,
+                    ax,
+                    native_ax_flags
+                        .as_deref()
+                        .and_then(|flags| flags.get(ax_idx).copied())
+                        .unwrap_or(false),
+                    target_size,
+                )
+            {
                 return true;
             }
             if let Some(want) = cand_norm.as_deref().filter(|s| !s.is_empty()) {
@@ -3128,10 +3397,9 @@ pub fn fuse_ax_and_vision_with_image(
         });
     }
 
-    if added_count > 0 {
-        ax_screen.formatted = None;
-    }
-
+    // INVARIANT: Keep `ax_screen.formatted` intact for the leading AX prefix so `output.rs`
+    // retains native Android interactivity flags and verified wrapped Compose labels after
+    // local-vision targets are appended.
     FusionResult {
         screen: ax_screen,
         ax_count,
@@ -3141,13 +3409,14 @@ pub fn fuse_ax_and_vision_with_image(
     }
 }
 
+pub(crate) fn is_vision_element(el: &InteractElement) -> bool {
+    el.id.as_deref().is_some_and(|id| id.starts_with("vision:")) || el.class.starts_with("Vision")
+}
+
 /// Returns `true` when `screen` contains one or more fused local-vision elements.
 #[must_use]
 pub fn snapshot_has_vision_elements(screen: &SnapshotScreen) -> bool {
-    screen.elements.iter().any(|el| {
-        el.id.as_deref().is_some_and(|id| id.starts_with("vision:"))
-            || el.class.starts_with("Vision")
-    })
+    screen.elements.iter().any(is_vision_element)
 }
 
 const CRC32_TABLE: [u32; 256] = make_crc32_table();
@@ -4613,4 +4882,272 @@ fn run_command_bounded(
         stdout: collect(stdout_reader),
         stderr: collect(stderr_reader),
     })
+}
+
+#[cfg(test)]
+mod hybrid_compose_tests {
+    use super::*;
+    use crate::output::{format_snapshot_compact, snapshot_to_json};
+    use lusor_drivers::uiautomator::parse_uiautomator_snapshot;
+
+    fn solid_rgba(width: u32, height: u32, bg: [u8; 3]) -> RgbaImage {
+        let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
+        for px in pixels.chunks_exact_mut(4) {
+            px[0] = bg[0];
+            px[1] = bg[1];
+            px[2] = bg[2];
+            px[3] = 255;
+        }
+        RgbaImage {
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    fn fill_rect(img: &mut RgbaImage, frame: Frame, rgb: [u8; 3]) {
+        let [x, y, w, h] = frame;
+        let max_w = i32::try_from(img.width).unwrap_or(i32::MAX);
+        let max_h = i32::try_from(img.height).unwrap_or(i32::MAX);
+        let x0 = u32::try_from(x.clamp(0, max_w)).unwrap_or(0);
+        let y0 = u32::try_from(y.clamp(0, max_h)).unwrap_or(0);
+        let x1 = u32::try_from(x.saturating_add(w).clamp(0, max_w)).unwrap_or(0);
+        let y1 = u32::try_from(y.saturating_add(h).clamp(0, max_h)).unwrap_or(0);
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let off = ((py * img.width + px) * 4) as usize;
+                img.pixels[off] = rgb[0];
+                img.pixels[off + 1] = rgb[1];
+                img.pixels[off + 2] = rgb[2];
+                img.pixels[off + 3] = 255;
+            }
+        }
+    }
+
+    fn draw_border(img: &mut RgbaImage, frame: Frame, thickness: i32, rgb: [u8; 3]) {
+        let [x, y, w, h] = frame;
+        fill_rect(img, [x, y, w, thickness], rgb);
+        fill_rect(img, [x, y + h - thickness, w, thickness], rgb);
+        fill_rect(img, [x, y, thickness, h], rgb);
+        fill_rect(img, [x + w - thickness, y, thickness, h], rgb);
+    }
+
+    fn stamp_refs(raw: RawScreen) -> SnapshotScreen {
+        let elements = raw
+            .elements
+            .into_iter()
+            .enumerate()
+            .map(|(idx, mut el)| {
+                el.r#ref = Some(format!("e{idx}"));
+                el
+            })
+            .collect();
+        SnapshotScreen {
+            seq: 1,
+            size: raw.size,
+            app: raw.app,
+            elements,
+            formatted: raw.formatted,
+        }
+    }
+
+    #[test]
+    fn hybrid_fusion_preserves_compose_booking_controls_and_suppresses_ax_subboxes() {
+        let xml = r#"<hierarchy rotation="0">
+            <node class="android.widget.FrameLayout" package="com.booking" bounds="[0,0][800,1340]">
+                <node class="android.view.View" package="com.booking" clickable="true" enabled="true" bounds="[20,100][150,172]">
+                    <node class="android.widget.TextView" package="com.booking" text="Stays" enabled="true" bounds="[40,120][130,152]" />
+                </node>
+                <node class="android.view.View" package="com.booking" clickable="true" enabled="true" bounds="[164,100][300,172]">
+                    <node class="android.widget.TextView" package="com.booking" text="Flights" enabled="true" bounds="[184,120][280,152]" />
+                </node>
+                <node class="android.view.View" package="com.booking" clickable="true" enabled="true" bounds="[24,220][776,308]">
+                    <node class="android.widget.TextView" package="com.booking" text="Enter your destination" enabled="true" bounds="[88,244][420,284]" />
+                </node>
+                <node class="android.view.View" package="com.booking" clickable="true" enabled="true" bounds="[24,320][776,408]">
+                    <node class="android.widget.TextView" package="com.booking" text="1 room, 2 adults, 0 children" enabled="true" bounds="[88,344][480,384]" />
+                </node>
+                <node class="android.view.View" package="com.booking" clickable="true" enabled="true" bounds="[24,424][776,508]">
+                    <node class="android.widget.TextView" package="com.booking" text="Search" enabled="true" bounds="[340,446][460,486]" />
+                </node>
+                <node class="android.view.View" package="com.booking" clickable="true" enabled="true" bounds="[20,1210][200,1296]">
+                    <node class="android.widget.TextView" package="com.booking" text="Saved" enabled="true" bounds="[70,1244][150,1280]" />
+                </node>
+                <node class="android.view.View" package="com.booking" clickable="true" enabled="true" bounds="[600,1210][780,1296]">
+                    <node class="android.widget.TextView" package="com.booking" text="Sign in" enabled="true" bounds="[650,1244][730,1280]" />
+                </node>
+            </node>
+        </hierarchy>"#;
+
+        let raw_ax = parse_uiautomator_snapshot(xml, Some(ScreenSize::new(800, 1340)));
+        let mut img = solid_rgba(800, 1340, [255, 255, 255]);
+        fill_rect(&mut img, [680, 12, 32, 24], [20, 20, 20]);
+        fill_rect(&mut img, [320, 1310, 160, 18], [30, 30, 30]);
+        fill_rect(&mut img, [36, 248, 32, 32], [15, 23, 42]);
+        fill_rect(&mut img, [92, 250, 90, 26], [15, 23, 42]);
+        fill_rect(&mut img, [24, 424, 752, 84], [0, 108, 228]);
+        fill_rect(&mut img, [344, 450, 110, 32], [255, 255, 255]);
+        draw_border(&mut img, [24, 560, 752, 220], 3, [238, 238, 240]);
+        fill_rect(&mut img, [40, 820, 200, 18], [160, 160, 160]);
+
+        let boxes = detect_contrast_ui_boxes(&img);
+        let fused_clean = fuse_ax_and_vision_with_image(
+            raw_ax.clone(),
+            &boxes,
+            (800, 1340),
+            DEFAULT_FUSION_IOU_THRESHOLD,
+            Some(&img),
+        );
+        assert_eq!(
+            fused_clean.added_count,
+            0,
+            "bogus contrast-ui-box targets must be suppressed over Compose AX/light surfaces: {:?}",
+            &fused_clean.screen.elements[fused_clean.ax_count..]
+        );
+
+        // Now add one genuinely unlabeled icon completely outside every AX control.
+        fill_rect(&mut img, [680, 900, 64, 64], [220, 50, 40]);
+        let boxes_with_icon = detect_contrast_ui_boxes(&img);
+        let fused = fuse_ax_and_vision_with_image(
+            raw_ax,
+            &boxes_with_icon,
+            (800, 1340),
+            DEFAULT_FUSION_IOU_THRESHOLD,
+            Some(&img),
+        );
+        assert_eq!(fused.added_count, 1, "genuine unlabeled icon must remain");
+        assert!(
+            fused.screen.formatted.is_some(),
+            "AX formatted metadata must stay intact after vision fusion"
+        );
+
+        let snap = stamp_refs(fused.screen);
+        let compact_i = format_snapshot_compact(&snap, true);
+        for expected in [
+            "\"Stays\"",
+            "\"Flights\"",
+            "\"Enter your destination\"",
+            "\"1 room, 2 adults, 0 children\"",
+            "\"Search\"",
+            "\"Saved\"",
+            "\"Sign in\"",
+            "\"unlabeled icon\"",
+        ] {
+            assert!(
+                compact_i.contains(expected),
+                "missing expected control {expected} in hybrid snapshot -i:\n{compact_i}"
+            );
+        }
+    }
+
+    #[test]
+    fn hybrid_fusion_preserves_paypal_spinner_and_suppresses_wrapping_borders() {
+        let xml = r#"<hierarchy rotation="0">
+            <node class="android.widget.FrameLayout" package="com.paypal.android.p2pmobile" bounds="[0,0][800,1340]">
+                <node class="android.widget.Spinner" package="com.paypal.android.p2pmobile" text="India (IN)" clickable="true" enabled="true" bounds="[40,260][760,356]" />
+                <node class="android.widget.EditText" package="com.paypal.android.p2pmobile" text="Email or mobile number" clickable="true" enabled="true" bounds="[40,390][760,486]" />
+                <node class="android.widget.Button" package="com.paypal.android.p2pmobile" text="Continue" clickable="true" enabled="true" bounds="[40,530][760,618]" />
+            </node>
+        </hierarchy>"#;
+
+        let raw_ax = parse_uiautomator_snapshot(xml, Some(ScreenSize::new(800, 1340)));
+        let detections = vec![
+            // Flag icon, country text, and dropdown chevron inside Spinner.
+            VisionBox {
+                text: None,
+                label: Some("unlabeled icon".to_string()),
+                role: "icon".to_string(),
+                bounds: [56, 290, 36, 28],
+                confidence: 0.72,
+                source: "contrast-ui-box".to_string(),
+            },
+            VisionBox {
+                text: None,
+                label: Some("unlabeled button".to_string()),
+                role: "button".to_string(),
+                bounds: [110, 292, 120, 28],
+                confidence: 0.76,
+                source: "contrast-ui-box".to_string(),
+            },
+            // Outer focus ring wrapping the EditText.
+            VisionBox {
+                text: None,
+                label: Some("unlabeled button".to_string()),
+                role: "button".to_string(),
+                bounds: [28, 380, 744, 116],
+                confidence: 0.78,
+                source: "contrast-ui-box".to_string(),
+            },
+            // Status bar clock icon.
+            VisionBox {
+                text: None,
+                label: Some("unlabeled icon".to_string()),
+                role: "icon".to_string(),
+                bounds: [20, 12, 64, 24],
+                confidence: 0.80,
+                source: "contrast-ui-box".to_string(),
+            },
+        ];
+
+        let fused = fuse_ax_and_vision(
+            raw_ax,
+            &detections,
+            (800, 1340),
+            DEFAULT_FUSION_IOU_THRESHOLD,
+        );
+        assert_eq!(fused.added_count, 0);
+        assert_eq!(fused.deduplicated_count, detections.len());
+
+        let snap = stamp_refs(fused.screen);
+        let compact_i = format_snapshot_compact(&snap, true);
+        assert!(
+            compact_i.contains("view \"India (IN)\""),
+            "PayPal country Spinner dropped:\n{compact_i}"
+        );
+        assert!(compact_i.contains("input \"Email or mobile number\""));
+        assert!(compact_i.contains("button \"Continue\""));
+
+        let json_i = snapshot_to_json(&snap, true);
+        assert_eq!(json_i["elements"].as_array().expect("elements").len(), 3);
+    }
+
+    #[test]
+    fn hybrid_fusion_keeps_unlabeled_canvas_targets_inside_fullscreen_root_container() {
+        let xml = r#"<hierarchy rotation="0">
+            <node class="android.widget.FrameLayout" package="com.example.game" bounds="[0,0][800,1340]" />
+        </hierarchy>"#;
+        let raw_ax = parse_uiautomator_snapshot(xml, Some(ScreenSize::new(800, 1340)));
+        let mut img = solid_rgba(800, 1340, [20, 24, 34]);
+        fill_rect(&mut img, [180, 560, 440, 110], [235, 95, 40]);
+
+        let boxes = detect_contrast_ui_boxes(&img);
+        assert!(!boxes.is_empty(), "canvas button must be detected");
+        let fused = fuse_ax_and_vision_with_image(
+            raw_ax,
+            &boxes,
+            (800, 1340),
+            DEFAULT_FUSION_IOU_THRESHOLD,
+            Some(&img),
+        );
+        assert_eq!(
+            fused.added_count, 1,
+            "fullscreen root FrameLayout must not suppress canvas target"
+        );
+    }
+
+    #[test]
+    fn apple_vision_helper_cache_name_and_dev_tools_error_detection() {
+        let name = apple_vision_helper_binary_name();
+        assert!(name.starts_with("apple_vision_ocr_"));
+        assert_eq!(name.len(), "apple_vision_ocr_".len() + 16);
+        assert_eq!(name, apple_vision_helper_binary_name());
+
+        assert!(is_missing_apple_dev_tools_error(
+            "xcode-select: note: No developer tools were found, requesting install."
+        ));
+        assert!(is_missing_apple_dev_tools_error(
+            "You have not agreed to the Xcode license agreements. Please run agreeing to the Xcode license."
+        ));
+        assert!(!is_missing_apple_dev_tools_error("failed to decode image"));
+    }
 }

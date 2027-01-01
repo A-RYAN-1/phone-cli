@@ -389,6 +389,9 @@ pub fn emit_error(err: &CliError, json_mode: bool) -> u8 {
 /// Returns `true` when an element is likely interactive based on its class and state alone.
 #[must_use]
 pub fn is_element_interactive(el: &InteractElement) -> bool {
+    if el.clickable && el.disabled != Some(true) {
+        return true;
+    }
     let lower = el.class.to_ascii_lowercase();
     if lower.contains("button")
         || lower.contains("edittext")
@@ -409,6 +412,7 @@ pub fn is_element_interactive(el: &InteractElement) -> bool {
         || lower.contains("slider")
         || lower.contains("seekbar")
         || lower.contains("picker")
+        || lower.contains("spinner")
         || lower.contains("link")
         || lower.contains("tab")
         || lower.contains("menuitem")
@@ -472,18 +476,25 @@ pub(crate) fn display_elements(
     })
 }
 
-/// Extracts per-element native interactivity flags when `screen.formatted` carries a 1-to-1
-/// `lusor-format` default tree (where interactive Android nodes carry a `[N]<Class ...` prefix).
-pub(crate) fn parse_formatted_interactivity(screen: &SnapshotScreen) -> Option<Vec<bool>> {
-    let formatted = screen.formatted.as_deref()?;
+/// Extracts per-element native interactivity flags when `formatted` carries a 1-to-1
+/// `lusor-format` default tree for either all elements or the leading AX prefix before appended
+/// local-vision targets.
+pub(crate) fn parse_formatted_interactivity_for_elements(
+    formatted: &str,
+    elements: &[InteractElement],
+) -> Option<Vec<bool>> {
     let mut lines = formatted.lines();
     let first = lines.next()?;
-    let mut node_lines: Vec<&str> = Vec::with_capacity(screen.elements.len());
+    let mut node_lines: Vec<&str> = Vec::with_capacity(elements.len());
     if !first.starts_with("Text escapes: ") {
         node_lines.push(first);
     }
     node_lines.extend(lines);
-    if node_lines.len() != screen.elements.len() {
+    let trailing_all_vision = node_lines.len() < elements.len()
+        && elements[node_lines.len()..]
+            .iter()
+            .all(crate::vision::is_vision_element);
+    if node_lines.len() != elements.len() && !trailing_all_vision {
         return None;
     }
 
@@ -508,6 +519,13 @@ pub(crate) fn parse_formatted_interactivity(screen: &SnapshotScreen) -> Option<V
         }
     }
     Some(flags)
+}
+
+/// Extracts per-element native interactivity flags when `screen.formatted` carries a 1-to-1
+/// `lusor-format` default tree (where interactive Android nodes carry a `[N]<Class ...` prefix).
+pub(crate) fn parse_formatted_interactivity(screen: &SnapshotScreen) -> Option<Vec<bool>> {
+    let formatted = screen.formatted.as_deref()?;
+    parse_formatted_interactivity_for_elements(formatted, &screen.elements)
 }
 
 pub(crate) fn is_snapshot_element_interactive(
@@ -1905,5 +1923,156 @@ mod tests {
                 "[e6] button \"Save\"",
             )
         );
+    }
+
+    #[test]
+    fn interactive_filter_keeps_clickable_compose_views_and_spinners_without_formatted_tree() {
+        let screen = SnapshotScreen {
+            seq: 12,
+            size: Some(ScreenSize::new(800, 1340)),
+            app: Some("com.paypal.android.p2pmobile".to_string()),
+            elements: vec![
+                make_el(
+                    "e0",
+                    [40, 260, 720, 96],
+                    Some("India (IN)"),
+                    None,
+                    Some("com.paypal.android.p2pmobile:id/country_spinner"),
+                    "android.widget.Spinner",
+                    false,
+                ),
+                make_el(
+                    "e1",
+                    [40, 380, 720, 96],
+                    Some("Stays"),
+                    None,
+                    None,
+                    "android.view.View",
+                    true,
+                ),
+                make_el(
+                    "e2",
+                    [40, 500, 720, 96],
+                    Some("Disabled View"),
+                    None,
+                    None,
+                    "android.view.View",
+                    true,
+                ),
+                make_el(
+                    "e3",
+                    [40, 620, 720, 60],
+                    Some("Static heading"),
+                    None,
+                    None,
+                    "android.widget.TextView",
+                    false,
+                ),
+            ],
+            formatted: None,
+        };
+        let mut screen = screen;
+        screen.elements[2].disabled = Some(true);
+
+        let compact = format_snapshot_compact(&screen, true);
+        assert!(
+            compact.contains("[e0] view \"India (IN)\""),
+            "Spinner must stay interactive: {compact}"
+        );
+        assert!(
+            compact.contains("[e1] view \"Stays\""),
+            "clickable Compose View must stay interactive: {compact}"
+        );
+        assert!(
+            !compact.contains("[e2]"),
+            "disabled clickable View must stay filtered out: {compact}"
+        );
+        assert!(
+            !compact.contains("[e3]"),
+            "non-clickable static TextView must stay filtered out: {compact}"
+        );
+    }
+
+    #[test]
+    fn interactive_filter_preserves_formatted_ax_prefix_with_trailing_vision_elements() {
+        let xml = r#"<hierarchy rotation="0">
+            <node class="android.widget.FrameLayout" package="com.booking" bounds="[0,0][800,1340]">
+                <node class="android.view.View" package="com.booking" clickable="true" enabled="true" bounds="[24,110][160,182]">
+                    <node class="android.widget.TextView" package="com.booking" text="Stays" enabled="true" bounds="[40,126][144,166]" />
+                </node>
+                <node class="android.view.View" package="com.booking" clickable="true" enabled="true" bounds="[172,110][312,182]">
+                    <node class="android.widget.TextView" package="com.booking" text="Flights" enabled="true" bounds="[188,126][296,166]" />
+                </node>
+                <node class="android.widget.Spinner" package="com.booking" text="India (IN)" clickable="true" enabled="true" bounds="[24,220][776,312]" />
+            </node>
+        </hierarchy>"#;
+
+        let raw = lusor_drivers::uiautomator::parse_uiautomator_snapshot(
+            xml,
+            Some(ScreenSize::new(800, 1340)),
+        );
+        let mut elements = raw.elements;
+        let vision_idx = elements.len();
+        elements.push(InteractElement {
+            r#ref: None,
+            frame: [700, 620, 56, 56],
+            text: None,
+            desc: Some("unlabeled icon".to_string()),
+            id: Some("vision:contrast-ui-box".to_string()),
+            class: "VisionIconButton".to_string(),
+            value: Some("vh:0123456789abcdef".to_string()),
+            range: None,
+            checked: None,
+            selected: None,
+            disabled: None,
+            focused: None,
+            clickable: false,
+        });
+        for (idx, el) in elements.iter_mut().enumerate() {
+            el.r#ref = Some(format!("e{idx}"));
+        }
+
+        let screen = SnapshotScreen {
+            seq: 1,
+            size: raw.size,
+            app: raw.app,
+            elements,
+            formatted: raw.formatted,
+        };
+
+        let compact = format_snapshot_compact(&screen, true);
+        assert!(
+            compact.contains("[e1] view \"Stays\""),
+            "wrapped Compose control Stays dropped: {compact}"
+        );
+        assert!(
+            compact.contains("[e3] view \"Flights\""),
+            "wrapped Compose control Flights dropped: {compact}"
+        );
+        assert!(
+            compact.contains("[e5] view \"India (IN)\""),
+            "labeled Spinner dropped: {compact}"
+        );
+        assert!(
+            compact.contains(&format!("[e{vision_idx}] button \"unlabeled icon\"")),
+            "trailing vision control missing: {compact}"
+        );
+
+        let md = format_snapshot_markdown(&screen, true);
+        assert!(md.contains("**[e1]** `view` Stays"), "{md}");
+        assert!(md.contains("**[e3]** `view` Flights"), "{md}");
+        assert!(md.contains("**[e5]** `view` India (IN)"), "{md}");
+
+        let json_val = snapshot_to_json(&screen, true);
+        let elems = json_val["elements"].as_array().expect("elements array");
+        assert!(elems
+            .iter()
+            .any(|e| e["ref"] == "e1" && e["text"] == "Stays"));
+        assert!(elems
+            .iter()
+            .any(|e| e["ref"] == "e3" && e["text"] == "Flights"));
+        assert!(elems
+            .iter()
+            .any(|e| e["ref"] == "e5" && e["text"] == "India (IN)"));
     }
 }
