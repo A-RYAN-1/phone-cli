@@ -1430,11 +1430,19 @@ fn parse_canonical_non_neg_u64(digits: &str) -> Option<u64> {
 }
 
 fn normalize_words(raw: &str) -> String {
-    raw.split(is_js_whitespace)
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    let mut out = String::with_capacity(raw.len());
+    for part in raw.split(is_js_whitespace).filter(|part| !part.is_empty()) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        for ch in part.chars() {
+            match ch {
+                '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2212}' => out.push('-'),
+                other => out.push(other),
+            }
+        }
+    }
+    out.to_lowercase()
 }
 
 fn validate_engine_text(text: &str, verb: &str) -> Result<(), InteractError> {
@@ -2892,6 +2900,91 @@ mod tests {
         );
         assert_eq!(
             match_elements(&els, &Selector::text("\u{0085}Hello World")).len(),
+            0
+        );
+    }
+
+    #[test]
+    fn folds_unicode_hyphens_in_text_and_desc_selectors() {
+        for hyphen in ['\u{2010}', '\u{2011}', '\u{2012}', '\u{2212}'] {
+            let text_label = format!("Mobile data & Wi{hyphen}Fi");
+            let desc_label = format!("Auto{hyphen}connect");
+            let els = vec![
+                sample_el(&text_label, None, None, "TextView", [0, 0, 100, 40]),
+                sample_el("", Some(&desc_label), None, "Switch", [0, 50, 100, 40]),
+            ];
+
+            assert_eq!(
+                match_elements(&els, &Selector::text("Mobile data & Wi-Fi")).len(),
+                1,
+                "ASCII hyphen --text should match U+{:04X}",
+                u32::from(hyphen)
+            );
+            assert_eq!(
+                match_elements(&els, &Selector::text("Wi-Fi").with_exact(false)).len(),
+                1,
+                "substring --text should match U+{:04X}",
+                u32::from(hyphen)
+            );
+            assert_eq!(
+                match_elements(&els, &Selector::desc("Auto-connect")).len(),
+                1,
+                "ASCII hyphen --desc should match U+{:04X}",
+                u32::from(hyphen)
+            );
+            assert_eq!(
+                match_elements(&els, &Selector::text("Mobile data & WiFi")).len(),
+                0
+            );
+            assert_eq!(
+                match_elements(&els, &Selector::desc("Auto connect")).len(),
+                0
+            );
+
+            let ascii_els = vec![
+                sample_el(
+                    "Mobile data & Wi-Fi",
+                    None,
+                    None,
+                    "TextView",
+                    [0, 0, 100, 40],
+                ),
+                sample_el("", Some("Auto-connect"), None, "Switch", [0, 50, 100, 40]),
+            ];
+            assert_eq!(
+                match_elements(&ascii_els, &Selector::text(&text_label)).len(),
+                1,
+                "Unicode hyphen U+{:04X} in --text selector should match ASCII hyphen label",
+                u32::from(hyphen)
+            );
+            assert_eq!(
+                match_elements(&ascii_els, &Selector::desc(&desc_label)).len(),
+                1,
+                "Unicode hyphen U+{:04X} in --desc selector should match ASCII hyphen label",
+                u32::from(hyphen)
+            );
+        }
+
+        let normal_els = vec![
+            sample_el(
+                "Mobile data & Wi-Fi",
+                None,
+                None,
+                "TextView",
+                [0, 0, 100, 40],
+            ),
+            sample_el("", Some("Auto-connect"), None, "Switch", [0, 50, 100, 40]),
+        ];
+        assert_eq!(
+            match_elements(&normal_els, &Selector::text("mobile   data & wi-fi")).len(),
+            1
+        );
+        assert_eq!(
+            match_elements(&normal_els, &Selector::desc("auto-connect")).len(),
+            1
+        );
+        assert_eq!(
+            match_elements(&normal_els, &Selector::text("Bluetooth")).len(),
             0
         );
     }

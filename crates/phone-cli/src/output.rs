@@ -627,6 +627,39 @@ fn resolve_occluder_ref(screen: &SnapshotScreen, occ_idx: usize) -> Cow<'_, str>
     }
 }
 
+fn labels_equivalent(a: &str, b: &str) -> bool {
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    let mut words_a = a.split_whitespace();
+    let mut words_b = b.split_whitespace();
+    loop {
+        match (words_a.next(), words_b.next()) {
+            (Some(wa), Some(wb)) => {
+                if !wa.eq_ignore_ascii_case(wb) && wa.to_lowercase() != wb.to_lowercase() {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+fn distinct_compact_desc(el: &InteractElement) -> Option<&str> {
+    let text = el
+        .text
+        .as_deref()
+        .map(trim_js_whitespace)
+        .filter(|s| !s.is_empty())?;
+    let desc = el
+        .desc
+        .as_deref()
+        .map(trim_js_whitespace)
+        .filter(|s| !s.is_empty())?;
+    (!labels_equivalent(text, desc)).then_some(desc)
+}
+
 /// Formats a [`SnapshotScreen`] into compact, token-efficient lines (`[e0] button "Settings"`).
 #[must_use]
 pub fn format_snapshot_compact(screen: &SnapshotScreen, interactive_only: bool) -> String {
@@ -671,6 +704,10 @@ pub fn format_snapshot_compact(screen: &SnapshotScreen, interactive_only: bool) 
         if let Some(text) = label {
             let escaped = escape_inline(&text);
             let _ = write!(out, " \"{escaped}\"");
+        }
+        if let Some(desc) = distinct_compact_desc(el) {
+            let escaped = escape_inline(desc);
+            let _ = write!(out, " desc=\"{escaped}\"");
         }
         if let Some(val) = &el.value {
             let trimmed = trim_js_whitespace(val);
@@ -1719,6 +1756,154 @@ mod tests {
                 .filter(|e| e.get("occluded_by").is_some())
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn compact_snapshot_surfaces_distinct_desc_when_text_and_desc_both_present() {
+        let mut with_value_and_state = make_el(
+            "e2",
+            [40, 360, 1000, 120],
+            Some("Desktop site"),
+            Some("Turn on \"Request\"\ndesktop site"),
+            None,
+            "android.widget.CheckBox",
+            true,
+        );
+        with_value_and_state.value = Some("custom".to_string());
+        with_value_and_state.checked = Some(true);
+
+        let screen = SnapshotScreen {
+            seq: 10,
+            size: Some(ScreenSize::new(1080, 2400)),
+            app: Some("com.android.chrome".to_string()),
+            elements: vec![
+                make_el(
+                    "e0",
+                    [40, 120, 1000, 120],
+                    Some("Desktop site"),
+                    Some("Turn off Request desktop site"),
+                    None,
+                    "android.widget.TextView",
+                    true,
+                ),
+                make_el(
+                    "e1",
+                    [40, 240, 1000, 120],
+                    Some("Desktop site"),
+                    Some("Turn on Request desktop site"),
+                    None,
+                    "android.widget.Button",
+                    true,
+                ),
+                with_value_and_state,
+            ],
+            formatted: None,
+        };
+
+        let compact = format_snapshot_compact(&screen, false);
+        assert_eq!(
+            compact,
+            concat!(
+                "seq=10 app=com.android.chrome screen=1080x2400\n",
+                "[e0] text \"Desktop site\" desc=\"Turn off Request desktop site\"\n",
+                "[e1] button \"Desktop site\" desc=\"Turn on Request desktop site\"\n",
+                "[e2] checkbox \"Desktop site\" desc=\"Turn on \\\"Request\\\"\\ndesktop site\" value=\"custom\" checked",
+            )
+        );
+
+        let compact_i = format_snapshot_compact(&screen, true);
+        assert!(compact_i
+            .contains("[e1] button \"Desktop site\" desc=\"Turn on Request desktop site\""));
+    }
+
+    #[test]
+    fn compact_snapshot_omits_redundant_or_sole_desc() {
+        let screen = SnapshotScreen {
+            seq: 11,
+            size: Some(ScreenSize::new(1080, 2400)),
+            app: Some("com.android.settings".to_string()),
+            elements: vec![
+                make_el(
+                    "e0",
+                    [40, 100, 1000, 100],
+                    Some("Settings"),
+                    Some("Settings"),
+                    None,
+                    "android.widget.TextView",
+                    false,
+                ),
+                make_el(
+                    "e1",
+                    [40, 200, 1000, 100],
+                    Some("Desktop site"),
+                    Some("desktop site"),
+                    None,
+                    "android.widget.Button",
+                    true,
+                ),
+                make_el(
+                    "e2",
+                    [40, 300, 1000, 100],
+                    Some("Desktop  site"),
+                    Some("  Desktop\tsite  "),
+                    None,
+                    "android.widget.Button",
+                    true,
+                ),
+                make_el(
+                    "e3",
+                    [40, 400, 1000, 100],
+                    Some("Café"),
+                    Some("café"),
+                    None,
+                    "android.widget.Button",
+                    true,
+                ),
+                make_el(
+                    "e4",
+                    [40, 500, 1000, 100],
+                    None,
+                    Some("More options"),
+                    None,
+                    "android.widget.ImageButton",
+                    true,
+                ),
+                make_el(
+                    "e5",
+                    [40, 600, 1000, 100],
+                    Some("   "),
+                    Some("Close"),
+                    None,
+                    "android.widget.ImageButton",
+                    true,
+                ),
+                make_el(
+                    "e6",
+                    [40, 700, 1000, 100],
+                    Some("Save"),
+                    Some(" \t\n "),
+                    None,
+                    "android.widget.Button",
+                    true,
+                ),
+            ],
+            formatted: None,
+        };
+
+        let compact = format_snapshot_compact(&screen, false);
+        assert_eq!(
+            compact,
+            concat!(
+                "seq=11 app=com.android.settings screen=1080x2400\n",
+                "[e0] text \"Settings\"\n",
+                "[e1] button \"Desktop site\"\n",
+                "[e2] button \"Desktop  site\"\n",
+                "[e3] button \"Café\"\n",
+                "[e4] button \"More options\"\n",
+                "[e5] button \"Close\"\n",
+                "[e6] button \"Save\"",
+            )
         );
     }
 }

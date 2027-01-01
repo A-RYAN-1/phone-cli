@@ -24,7 +24,7 @@ const DEFAULT_ADB_TIMEOUT: Duration = Duration::from_secs(20);
 const FORM_FACTOR_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const FOREGROUND_APP_TIMEOUT: Duration = Duration::from_secs(3);
 const DISPLAY_SIZE_TIMEOUT: Duration = Duration::from_secs(3);
-const FORM_FACTOR_PROBE_CMD: &str = r#"echo "ch=$(getprop ro.build.characteristics)"; echo "mf=$(getprop ro.product.manufacturer)"; echo "md=$(getprop ro.product.model)"; pm list features 2>/dev/null"#;
+const FORM_FACTOR_PROBE_CMD: &str = r#"echo "ch=$(getprop ro.build.characteristics)"; echo "mf=$(getprop ro.product.manufacturer)"; echo "md=$(getprop ro.product.model)"; echo "qemu=$(getprop ro.boot.qemu),$(getprop ro.kernel.qemu)"; cmd device_state print-states 2>/dev/null; pm list features 2>/dev/null"#;
 /// Fixed `adb shell` command that reads the current resumed Android activity.
 pub const ANDROID_FOREGROUND_COMMAND: &str =
     "dumpsys activity activities | grep -m1 -E 'topResumedActivity=|mResumedActivity:'";
@@ -706,6 +706,24 @@ pub fn classify_android_form_factor(
     model: &str,
     features: &[&str],
 ) -> (FormFactor, DeviceOs) {
+    classify_android_form_factor_with_context(
+        characteristics,
+        manufacturer,
+        model,
+        features,
+        false,
+        0,
+    )
+}
+
+fn classify_android_form_factor_with_context(
+    characteristics: &str,
+    manufacturer: &str,
+    model: &str,
+    features: &[&str],
+    is_qemu_emulator: bool,
+    device_state_count: usize,
+) -> (FormFactor, DeviceOs) {
     let has_char = |needle: &str| {
         characteristics
             .split(',')
@@ -743,7 +761,12 @@ pub fn classify_android_form_factor(
     if has_feature("android.hardware.type.pc") || has_char("desktop") || has_char("pc") {
         return (FormFactor::Desktop, DeviceOs::Android);
     }
-    if has_feature("android.hardware.sensor.hinge_angle") || has_char("foldable") {
+    let is_emulator = is_qemu_emulator || has_char("emulator");
+    let has_multiple_device_states = device_state_count > 1;
+    let is_foldable = has_char("foldable")
+        || (has_feature("android.hardware.sensor.hinge_angle") && !is_emulator)
+        || (is_emulator && has_multiple_device_states);
+    if is_foldable {
         return (FormFactor::Foldable, DeviceOs::Android);
     }
     if has_char("tablet") {
@@ -754,14 +777,16 @@ pub fn classify_android_form_factor(
 
 /// Parses stdout from the single bounded Android form-factor discovery shell probe.
 ///
-/// Returns `None` when the output contains none of the expected `ch=`/`mf=`/`md=`/`feature:`
-/// markers (for example when the shell command failed or returned unrelated text).
+/// Returns `None` when the output contains none of the expected `ch=`/`mf=`/`md=`/`qemu=`/
+/// `feature:` markers (for example when the shell command failed or returned unrelated text).
 #[must_use]
 pub fn parse_android_form_factor_probe(stdout: &str) -> Option<(FormFactor, DeviceOs)> {
     let mut saw_marker = false;
     let mut characteristics = "";
     let mut manufacturer = "";
     let mut model = "";
+    let mut is_qemu_emulator = false;
+    let mut device_state_count = 0usize;
     let mut features: Vec<&str> = Vec::new();
 
     for line in stdout.lines() {
@@ -775,23 +800,30 @@ pub fn parse_android_form_factor_probe(stdout: &str) -> Option<(FormFactor, Devi
         } else if let Some(val) = trimmed.strip_prefix("md=") {
             saw_marker = true;
             model = val.trim();
+        } else if let Some(val) = trimmed.strip_prefix("qemu=") {
+            saw_marker = true;
+            is_qemu_emulator |= val.split(',').any(|tok| tok.trim() == "1");
         } else if let Some(feat) = trimmed.strip_prefix("feature:") {
             saw_marker = true;
             let feat = feat.trim();
             if !feat.is_empty() {
                 features.push(feat);
             }
+        } else {
+            device_state_count += trimmed.matches("DeviceState{").count();
         }
     }
 
     if !saw_marker {
         return None;
     }
-    Some(classify_android_form_factor(
+    Some(classify_android_form_factor_with_context(
         characteristics,
         manufacturer,
         model,
         &features,
+        is_qemu_emulator,
+        device_state_count,
     ))
 }
 
@@ -4386,6 +4418,80 @@ exit 0"#,
                 "ch=nosdcard\nmf=Google\nmd=Pixel 9\nfeature:android.hardware.touchscreen\n"
             ),
             Some((FormFactor::Phone, DeviceOs::Android))
+        );
+    }
+
+    #[test]
+    fn classifies_emulator_foldable_phone_and_tablet_form_factors() {
+        assert_eq!(
+            classify_android_form_factor(
+                "emulator",
+                "Google",
+                "sdk_gphone64_arm64",
+                &["feature:android.hardware.sensor.hinge_angle"]
+            ),
+            (FormFactor::Phone, DeviceOs::Android)
+        );
+        assert_eq!(
+            classify_android_form_factor(
+                "emulator,tablet",
+                "Google",
+                "sdk_gphone64_arm64",
+                &["feature:android.hardware.sensor.hinge_angle"]
+            ),
+            (FormFactor::Tablet, DeviceOs::Android)
+        );
+        assert_eq!(
+            classify_android_form_factor(
+                "emulator,foldable",
+                "Google",
+                "sdk_gphone64_arm64",
+                &["feature:android.hardware.sensor.hinge_angle"]
+            ),
+            (FormFactor::Foldable, DeviceOs::Android)
+        );
+
+        assert_eq!(
+            parse_android_form_factor_probe(
+                "ch=emulator\nmf=Google\nmd=sdk_gphone64_arm64\nqemu=1,1\nSupported states: [\n  DeviceState{identifier=0, name='DEFAULT'}\n]\nfeature:android.hardware.sensor.hinge_angle\n"
+            ),
+            Some((FormFactor::Phone, DeviceOs::Android))
+        );
+        assert_eq!(
+            parse_android_form_factor_probe(
+                "ch=default\nmf=Google\nmd=sdk_gphone64_x86_64\nqemu=1,\nSupported states: [\n  DeviceState{identifier=0, name='DEFAULT'}\n]\nfeature:android.hardware.sensor.hinge_angle\n"
+            ),
+            Some((FormFactor::Phone, DeviceOs::Android))
+        );
+        assert_eq!(
+            parse_android_form_factor_probe(
+                "ch=tablet,nosdcard\nmf=Google\nmd=sdk_gphone64_arm64\nqemu=,1\nSupported states: [\n  DeviceState{identifier=0, name='DEFAULT'}\n]\nfeature:android.hardware.sensor.hinge_angle\n"
+            ),
+            Some((FormFactor::Tablet, DeviceOs::Android))
+        );
+        assert_eq!(
+            parse_android_form_factor_probe(
+                "ch=emulator\nmf=Google\nmd=sdk_gphone64_arm64\nqemu=1,1\nSupported states: [\n  DeviceState{identifier=0, name='CLOSED'},\n  DeviceState{identifier=1, name='HALF_OPENED'},\n  DeviceState{identifier=2, name='OPENED'}\n]\nfeature:android.hardware.sensor.hinge_angle\n"
+            ),
+            Some((FormFactor::Foldable, DeviceOs::Android))
+        );
+        assert_eq!(
+            parse_android_form_factor_probe(
+                "ch=emulator,foldable\nmf=Google\nmd=sdk_gphone64_arm64\nqemu=1,1\nfeature:android.hardware.touchscreen\n"
+            ),
+            Some((FormFactor::Foldable, DeviceOs::Android))
+        );
+        assert_eq!(
+            parse_android_form_factor_probe(
+                "ch=default\nmf=Samsung\nmd=SM-F956U\nqemu=0,0\nfeature:android.hardware.sensor.hinge_angle\n"
+            ),
+            Some((FormFactor::Foldable, DeviceOs::Android))
+        );
+        assert_eq!(
+            parse_android_form_factor_probe(
+                "ch=default\nmf=Samsung\nmd=SM-F956U\nfeature:android.hardware.sensor.hinge_angle\n"
+            ),
+            Some((FormFactor::Foldable, DeviceOs::Android))
         );
     }
 

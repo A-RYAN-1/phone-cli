@@ -663,6 +663,7 @@ fn recover_control_name(subtree: &mut [StructuredNode], screen: Option<ScreenSiz
     let mut title: Option<&str> = None;
     let mut first: Option<&str> = None;
     let mut image: Option<&str> = None;
+    let mut other_desc: Option<&str> = None;
     let mut path = vec![control.depth];
     let mut skipped: Option<usize> = None;
     for node in &*inside {
@@ -700,11 +701,17 @@ fn recover_control_name(subtree: &mut [StructuredNode], screen: Option<ScreenSiz
             "android.widget.ImageView" => {
                 image = image.or_else(|| node.text.as_deref().filter(|s| is_readable(s)).or(desc));
             }
-            _ => {}
+            _ => {
+                other_desc = other_desc.or(desc);
+            }
         }
     }
 
-    let name = title.or(first).or(image).map(ToString::to_string);
+    let name = title
+        .or(first)
+        .or(image)
+        .or(other_desc)
+        .map(ToString::to_string);
     control.text = name;
 }
 
@@ -1551,5 +1558,62 @@ mod tests {
         assert_eq!(parsed.screen, None);
         assert_eq!(parsed.nodes.len(), 1);
         assert_eq!(parsed.nodes[0].text.as_deref(), Some("Continue"));
+    }
+
+    #[test]
+    fn recovers_compose_view_toolbar_icon_labels_and_preserves_priority_and_guards() {
+        let xml = r#"<hierarchy rotation="0">
+  <node class="android.widget.FrameLayout" package="com.android.settings" enabled="true" bounds="[0,0][1080,2400]">
+    <node class="android.view.View" package="com.android.settings" clickable="true" enabled="true" bounds="[12,120][144,252]">
+      <node class="android.view.View" package="com.android.settings" content-desc="Navigate up" enabled="true" bounds="[42,150][114,222]" />
+    </node>
+    <node class="android.view.View" package="com.android.settings" clickable="true" enabled="true" bounds="[792,120][924,252]">
+      <node class="android.view.View" package="com.android.settings" content-desc="Search" enabled="true" bounds="[822,150][894,222]" />
+    </node>
+    <node class="android.view.View" package="com.android.settings" clickable="true" enabled="true" bounds="[924,120][1056,252]">
+      <node class="android.view.View" package="com.android.settings" content-desc="More options" enabled="true" bounds="[954,150][1026,222]" />
+    </node>
+    <node class="android.view.View" package="com.android.settings" clickable="true" enabled="true" bounds="[48,300][400,420]">
+      <node class="android.view.View" package="com.android.settings" content-desc="Fallback View" enabled="true" bounds="[60,320][120,400]" />
+      <node class="android.widget.ImageView" package="com.android.settings" content-desc="Image Priority" enabled="true" bounds="[140,320][220,400]" />
+    </node>
+    <node class="android.view.View" package="com.android.settings" clickable="true" enabled="true" bounds="[48,440][400,560]">
+      <node class="android.view.View" package="com.android.settings" content-desc="Fallback View" enabled="true" bounds="[60,460][120,540]" />
+      <node class="android.widget.TextView" package="com.android.settings" text="Text Priority" enabled="true" bounds="[140,460][360,540]" />
+    </node>
+    <node class="android.view.View" package="com.android.settings" clickable="true" enabled="true" bounds="[48,580][400,700]">
+      <node class="android.view.View" package="com.android.settings" content-desc="Nested Actionable" clickable="true" enabled="true" bounds="[60,600][200,680]" />
+    </node>
+    <node class="android.view.View" package="com.android.settings" clickable="true" enabled="true" bounds="[48,720][400,840]">
+      <node class="android.view.View" package="com.android.settings" content-desc="Selected Child" selected="true" enabled="true" bounds="[60,740][200,820]" />
+    </node>
+    <node class="android.view.View" package="com.android.settings" clickable="true" enabled="true" bounds="[48,860][400,980]">
+      <node class="android.view.View" package="com.android.settings" content-desc="Outside Bounds" enabled="true" bounds="[500,860][700,980]" />
+    </node>
+  </node>
+</hierarchy>"#;
+
+        let screen = Some(ScreenSize::new(1080, 2400));
+        let mut flat = parse_uiautomator_xml(xml, ScreenSize::new(1080, 2400));
+        recover_control_names(&mut flat, screen);
+
+        let recovered: Vec<Option<&str>> = flat
+            .iter()
+            .filter(|n| n.depth == 1 && n.flags.clickable)
+            .map(|n| n.text.as_deref())
+            .collect();
+        assert_eq!(
+            recovered,
+            vec![
+                Some("Navigate up"),
+                Some("Search"),
+                Some("More options"),
+                Some("Image Priority"),
+                Some("Text Priority"),
+                None,
+                None,
+                None,
+            ]
+        );
     }
 }

@@ -1952,6 +1952,8 @@ pub fn parse_dex_capture_to_raw_screen(capture: &Value) -> Result<RawScreen, And
 
     let mut structured_nodes: Vec<StructuredNode> = Vec::with_capacity(raw_nodes.len());
     let mut pkg_counts: HashMap<String, usize> = HashMap::new();
+    let mut node_pkg_counts: HashMap<String, usize> = HashMap::new();
+    let mut node_system_ui_count: usize = 0;
 
     for (idx, raw) in raw_nodes.iter().enumerate() {
         let Some(node_obj) = raw.as_object() else {
@@ -1976,6 +1978,19 @@ pub fn parse_dex_capture_to_raw_screen(capture: &Value) -> Result<RawScreen, And
                 if !pkg.is_empty() && pkg != "android" {
                     *pkg_counts.entry(pkg.to_string()).or_insert(0) += 1;
                 }
+            }
+        }
+        if let Some(pkg) = node_obj
+            .get("package_name")
+            .or_else(|| node_obj.get("package"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "android")
+        {
+            if pkg == "com.android.systemui" {
+                node_system_ui_count += 1;
+            } else {
+                *node_pkg_counts.entry(pkg.to_string()).or_insert(0) += 1;
             }
         }
         let text = node_obj
@@ -2114,6 +2129,7 @@ pub fn parse_dex_capture_to_raw_screen(capture: &Value) -> Result<RawScreen, And
     let app = obj
         .get("package_name")
         .and_then(Value::as_str)
+        .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
         .or_else(|| {
@@ -2121,7 +2137,15 @@ pub fn parse_dex_capture_to_raw_screen(capture: &Value) -> Result<RawScreen, And
                 .into_iter()
                 .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
                 .map(|(pkg, _)| pkg)
-        });
+        })
+        .or_else(|| {
+            node_pkg_counts
+                .into_iter()
+                .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+                .map(|(pkg, _)| pkg)
+        })
+        .or_else(|| focused_window_package(obj))
+        .or_else(|| (node_system_ui_count > 0).then(|| "com.android.systemui".to_string()));
 
     // As in `parse_uiautomator_snapshot`: selectors keep the original elements, and
     // recovered names go only into the display tree.
@@ -2138,6 +2162,25 @@ pub fn parse_dex_capture_to_raw_screen(capture: &Value) -> Result<RawScreen, And
         elements,
         formatted: Some(formatted.elements),
     })
+}
+
+fn focused_window_package(obj: &serde_json::Map<String, Value>) -> Option<String> {
+    let raw = obj
+        .get("focused_window_package")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            obj.get("focused_window").and_then(|win| {
+                win.as_str().or_else(|| {
+                    win.as_object().and_then(|w| {
+                        w.get("package_name")
+                            .or_else(|| w.get("package"))
+                            .and_then(Value::as_str)
+                    })
+                })
+            })
+        })?;
+    let pkg = raw.trim();
+    (!pkg.is_empty() && pkg != "android").then(|| pkg.to_string())
 }
 
 fn parse_screen_size_value(val: &Value) -> Option<ScreenSize> {
@@ -3107,5 +3150,152 @@ mod tests {
         });
         let parsed_zero = parse_dex_capture_to_raw_screen(&zero_dims).expect("zero dims capture");
         assert_eq!(parsed_zero.size, None);
+    }
+
+    #[test]
+    fn dex_compose_empty_resource_id_derives_app_from_node_packages_and_recovers_view_icons() {
+        let compose_capture = json!({
+            "screen_dimensions": { "width": 1080, "height": 2400 },
+            "nodes": [
+                {
+                    "stable_id": "node_001",
+                    "class_name": "android.widget.FrameLayout",
+                    "package_name": "com.android.systemui",
+                    "resource_id": null,
+                    "bounds": { "left": 0, "top": 0, "right": 1080, "bottom": 100 },
+                    "depth": 0,
+                    "visibility_pct": 100,
+                    "flags": { "enabled": true }
+                },
+                {
+                    "stable_id": "node_002",
+                    "class_name": "android.widget.FrameLayout",
+                    "package_name": "android",
+                    "resource_id": "",
+                    "bounds": { "left": 0, "top": 0, "right": 1080, "bottom": 2400 },
+                    "depth": 0,
+                    "visibility_pct": 100,
+                    "flags": { "enabled": true }
+                },
+                {
+                    "stable_id": "node_003",
+                    "class_name": "android.view.View",
+                    "package_name": "com.android.settings",
+                    "resource_id": "",
+                    "bounds": { "left": 12, "top": 120, "right": 144, "bottom": 252 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "flags": { "clickable": true, "enabled": true }
+                },
+                {
+                    "stable_id": "node_004",
+                    "class_name": "android.view.View",
+                    "package_name": "com.android.settings",
+                    "resource_id": "",
+                    "content_desc": "Navigate up",
+                    "bounds": { "left": 42, "top": 150, "right": 114, "bottom": 222 },
+                    "depth": 2,
+                    "visibility_pct": 100,
+                    "flags": { "enabled": true }
+                },
+                {
+                    "stable_id": "node_005",
+                    "class_name": "android.view.View",
+                    "package_name": "com.android.settings",
+                    "resource_id": "",
+                    "bounds": { "left": 792, "top": 120, "right": 924, "bottom": 252 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "flags": { "clickable": true, "enabled": true }
+                },
+                {
+                    "stable_id": "node_006",
+                    "class_name": "android.view.View",
+                    "package_name": "com.android.settings",
+                    "resource_id": "",
+                    "content_desc": "Search",
+                    "bounds": { "left": 822, "top": 150, "right": 894, "bottom": 222 },
+                    "depth": 2,
+                    "visibility_pct": 100,
+                    "flags": { "enabled": true }
+                },
+                {
+                    "stable_id": "node_007",
+                    "class_name": "android.view.View",
+                    "package_name": "com.android.settings",
+                    "resource_id": "",
+                    "bounds": { "left": 924, "top": 120, "right": 1056, "bottom": 252 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "flags": { "clickable": true, "enabled": true }
+                },
+                {
+                    "stable_id": "node_008",
+                    "class_name": "android.view.View",
+                    "package_name": "com.android.settings",
+                    "resource_id": "",
+                    "content_desc": "More options",
+                    "bounds": { "left": 954, "top": 150, "right": 1026, "bottom": 222 },
+                    "depth": 2,
+                    "visibility_pct": 100,
+                    "flags": { "enabled": true }
+                }
+            ]
+        });
+
+        let raw = parse_dex_capture_to_raw_screen(&compose_capture).expect("parse compose capture");
+        assert_eq!(raw.app.as_deref(), Some("com.android.settings"));
+        let formatted = raw.formatted.as_deref().unwrap_or("");
+        assert!(formatted.contains("\"Navigate up\""), "{formatted}");
+        assert!(formatted.contains("\"Search\""), "{formatted}");
+        assert!(formatted.contains("\"More options\""), "{formatted}");
+    }
+
+    #[test]
+    fn dex_app_fallback_supports_package_alias_focused_window_and_systemui_only() {
+        let pkg_alias_capture = json!({
+            "screen_dimensions": { "width": 1080, "height": 2400 },
+            "nodes": [
+                {
+                    "stable_id": "node_001",
+                    "class_name": "android.view.View",
+                    "package": "com.android.settings",
+                    "bounds": { "left": 0, "top": 0, "right": 1080, "bottom": 2400 },
+                    "depth": 0,
+                    "visibility_pct": 100,
+                    "flags": { "enabled": true }
+                }
+            ]
+        });
+        let alias_raw =
+            parse_dex_capture_to_raw_screen(&pkg_alias_capture).expect("parse package alias");
+        assert_eq!(alias_raw.app.as_deref(), Some("com.android.settings"));
+
+        let focused_window_capture = json!({
+            "screen_dimensions": { "width": 1080, "height": 2400 },
+            "focused_window": { "package_name": "com.android.settings" },
+            "nodes": []
+        });
+        let focused_raw =
+            parse_dex_capture_to_raw_screen(&focused_window_capture).expect("parse focused window");
+        assert_eq!(focused_raw.app.as_deref(), Some("com.android.settings"));
+
+        let systemui_only_capture = json!({
+            "screen_dimensions": { "width": 1080, "height": 2400 },
+            "nodes": [
+                {
+                    "stable_id": "node_001",
+                    "class_name": "android.widget.FrameLayout",
+                    "package_name": "com.android.systemui",
+                    "bounds": { "left": 0, "top": 0, "right": 1080, "bottom": 100 },
+                    "depth": 0,
+                    "visibility_pct": 100,
+                    "flags": { "enabled": true }
+                }
+            ]
+        });
+        let sys_raw = parse_dex_capture_to_raw_screen(&systemui_only_capture)
+            .expect("parse systemui fallback");
+        assert_eq!(sys_raw.app.as_deref(), Some("com.android.systemui"));
     }
 }
