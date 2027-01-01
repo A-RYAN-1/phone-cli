@@ -1438,11 +1438,23 @@ fn parse_canonical_non_neg_u64(digits: &str) -> Option<u64> {
     digits.parse::<u64>().ok()
 }
 
+fn is_invisible_format_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
 fn normalize_words(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut need_space = false;
     for ch in raw.chars() {
-        if ch == '\u{FEFF}' {
+        if is_invisible_format_char(ch) {
             continue;
         }
         if is_js_whitespace(ch) {
@@ -2961,6 +2973,60 @@ mod tests {
             2
         );
         assert_eq!(match_elements(&els, &Selector::desc("r/Android")).len(), 1);
+    }
+
+    #[test]
+    fn strips_zero_width_and_invisible_format_chars_in_selectors() {
+        assert_eq!(normalize_words("\u{200B}\u{200B}Harlem\u{200B}"), "harlem");
+        assert_eq!(normalize_words("Dan\u{200B}bury"), "danbury");
+        assert_eq!(normalize_words("\u{200B}  Harlem  \u{200B}"), "harlem");
+        assert_eq!(normalize_words("\u{200B}\u{2060}\u{00AD}"), "");
+
+        for ch in [
+            '\u{00AD}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{202A}',
+            '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2060}', '\u{2066}', '\u{2067}',
+            '\u{2068}', '\u{2069}', '\u{FEFF}',
+        ] {
+            let wrapped = format!("{ch}Har{ch}lem{ch}");
+            assert_eq!(normalize_words(&wrapped), "harlem");
+            let spaced = format!("New {ch} Haven");
+            assert_eq!(normalize_words(&spaced), "new haven");
+        }
+
+        let els = vec![
+            sample_el(
+                "\u{200B}\u{200B}Harlem\u{200B}",
+                None,
+                None,
+                "TextView",
+                [0, 0, 100, 40],
+            ),
+            sample_el(
+                "",
+                Some("\u{200B}\u{200B}Harlem\u{200B}"),
+                None,
+                "Button",
+                [0, 50, 100, 40],
+            ),
+            sample_el(
+                "\u{2066}Harlem Line\u{2069}",
+                None,
+                None,
+                "TextView",
+                [0, 100, 140, 40],
+            ),
+        ];
+
+        assert_eq!(match_elements(&els, &Selector::text("Harlem")).len(), 1);
+        assert_eq!(match_elements(&els, &Selector::desc("Harlem")).len(), 1);
+        assert_eq!(
+            match_elements(&els, &Selector::text("Harlem").with_exact(false)).len(),
+            2
+        );
+        assert_eq!(
+            match_elements(&els, &Selector::text("Harlem Line")).len(),
+            1
+        );
     }
 
     #[test]

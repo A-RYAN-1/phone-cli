@@ -23278,6 +23278,159 @@ fn resolve_auto_target_fast_path_selects_sole_detected_direct_adb_usb_phone() {
 }
 
 #[test]
+fn resolve_auto_target_short_circuits_explicit_adb_serial_without_ios_probes() {
+    use crate::backend::{resolve_auto_target_with_probes, AutoIosProbes, ResolvedLocalTarget};
+    use crate::device_aliases::DeviceRegistry;
+    use lusor_drivers::adb::{AdbConnection, AdbDevice, AdbDeviceState};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let make_adb = |serial: &str, state: AdbDeviceState| AdbDevice {
+        serial: serial.to_string(),
+        state,
+        connection: AdbConnection::Usb,
+        model: Some("Pixel_9".to_string()),
+        product: None,
+        device: None,
+        transport_id: None,
+        form_factor: None,
+        device_os: None,
+    };
+
+    let empty_probes = || AutoIosProbes {
+        vphones: Vec::new(),
+        x86sims: Vec::new(),
+        native_driver: None,
+        fast_ios: Vec::new(),
+        ready_wda: Vec::new(),
+    };
+
+    let global = GlobalOptions::default();
+    let registry = DeviceRegistry::default();
+
+    let ios_probes = AtomicUsize::new(0);
+    let adb_path_checks = AtomicUsize::new(0);
+    let count_adb = || {
+        adb_path_checks.fetch_add(1, Ordering::SeqCst);
+        true
+    };
+    let count_ios = |_: &[AdbDevice]| {
+        ios_probes.fetch_add(1, Ordering::SeqCst);
+        empty_probes()
+    };
+
+    let resolved = resolve_auto_target_with_probes(
+        &global,
+        Some("R5CX12345"),
+        false,
+        &registry,
+        vec![make_adb("R5CX12345", AdbDeviceState::Device)],
+        false,
+        count_adb,
+        count_ios,
+    )
+    .expect("exact ADB serial resolves");
+    assert!(matches!(
+        resolved,
+        ResolvedLocalTarget::Android {
+            ref serial,
+            direct_adb: false,
+        } if serial == "R5CX12345"
+    ));
+    assert_eq!(ios_probes.load(Ordering::SeqCst), 0);
+    assert_eq!(adb_path_checks.load(Ordering::SeqCst), 0);
+
+    let Err(err) = resolve_auto_target_with_probes(
+        &global,
+        Some("  R5CX99999  "),
+        false,
+        &registry,
+        vec![make_adb("R5CX99999", AdbDeviceState::Unauthorized)],
+        false,
+        count_adb,
+        count_ios,
+    ) else {
+        panic!("unauthorized ADB serial should return device_unavailable");
+    };
+    assert_eq!(err.code, "device_unavailable");
+    assert_eq!(ios_probes.load(Ordering::SeqCst), 0);
+    assert_eq!(adb_path_checks.load(Ordering::SeqCst), 0);
+
+    let wireless = resolve_auto_target_with_probes(
+        &global,
+        Some("192.168.1.50:5555"),
+        true,
+        &registry,
+        Vec::new(),
+        false,
+        count_adb,
+        count_ios,
+    )
+    .expect("wireless direct-ADB resolves");
+    assert!(matches!(
+        wireless,
+        ResolvedLocalTarget::Android {
+            ref serial,
+            direct_adb: true,
+        } if serial == "192.168.1.50:5555"
+    ));
+    assert_eq!(ios_probes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn resolve_auto_target_falls_through_to_probes_for_alias_query() {
+    use crate::backend::{resolve_auto_target_with_probes, AutoIosProbes, ResolvedLocalTarget};
+    use crate::device_aliases::DeviceRegistry;
+    use lusor_drivers::adb::{AdbConnection, AdbDevice, AdbDeviceState};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let global = GlobalOptions::default();
+    let mut aliased_registry = DeviceRegistry::default();
+    aliased_registry
+        .set_alias("R5CX12345", "pixel")
+        .expect("set alias");
+    let ios_probes = AtomicUsize::new(0);
+    let adb = vec![AdbDevice {
+        serial: "R5CX12345".to_string(),
+        state: AdbDeviceState::Device,
+        connection: AdbConnection::Usb,
+        model: Some("Pixel_9".to_string()),
+        product: None,
+        device: None,
+        transport_id: None,
+        form_factor: None,
+        device_os: None,
+    }];
+    let aliased = resolve_auto_target_with_probes(
+        &global,
+        Some("pixel"),
+        false,
+        &aliased_registry,
+        adb,
+        false,
+        || true,
+        |_| {
+            ios_probes.fetch_add(1, Ordering::SeqCst);
+            AutoIosProbes {
+                vphones: Vec::new(),
+                x86sims: Vec::new(),
+                native_driver: None,
+                fast_ios: Vec::new(),
+                ready_wda: Vec::new(),
+            }
+        },
+    )
+    .expect("alias resolves to connected ADB device");
+    assert!(matches!(
+        aliased,
+        ResolvedLocalTarget::Android {
+            ref serial,
+            direct_adb: false,
+        } if serial == "R5CX12345"
+    ));
+    assert_eq!(ios_probes.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn cloud_default_session_persists_assigned_device_and_fences_continuations() {
     use crate::cloud::{dispatch_cloud_direct_at, CloudConfig};

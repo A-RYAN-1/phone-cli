@@ -4284,7 +4284,37 @@ fn resolve_ios_target(
     )
 }
 
-#[allow(clippy::too_many_lines)]
+pub(crate) struct AutoIosProbes {
+    pub(crate) vphones: Vec<VphoneDeviceInfo>,
+    pub(crate) x86sims: Vec<X86simDeviceInfo>,
+    pub(crate) native_driver: Option<NativeIosDriver>,
+    pub(crate) fast_ios: Vec<IosDeviceInfo>,
+    pub(crate) ready_wda: Vec<ReadyWdaEndpoint>,
+}
+
+pub(crate) fn try_resolve_explicit_auto_adb_fast_path<F>(
+    query: &str,
+    adb_list: &[AdbDevice],
+    used_direct_adb: bool,
+    prefer_direct_adb: bool,
+    has_system_adb: F,
+) -> Result<Option<ResolvedLocalTarget>, CliError>
+where
+    F: FnOnce() -> bool,
+{
+    let trimmed = query.trim();
+    if let Some(dev) = adb_list.iter().find(|d| d.serial == trimmed) {
+        return explicit_android_target(dev, used_direct_adb).map(Some);
+    }
+    if is_wireless_adb_target(trimmed) && (prefer_direct_adb || !has_system_adb()) {
+        return Ok(Some(ResolvedLocalTarget::Android {
+            serial: trimmed.to_string(),
+            direct_adb: true,
+        }));
+    }
+    Ok(None)
+}
+
 fn resolve_auto_target(
     global: &GlobalOptions,
     explicit: Option<&str>,
@@ -4294,28 +4324,73 @@ fn resolve_auto_target(
     let (adb_list, used_direct_adb) =
         list_android_devices_with_fallback(prefer_direct_adb, false, global.daemon_sock.as_deref())
             .unwrap_or((Vec::new(), false));
-    let vphones = discover_vphone_devices();
-    let x86sims = discover_x86sim_devices();
-    let mut native_driver = NativeIosDriver::discover().ok();
-    let fast_ios = native_driver
-        .as_ref()
-        .and_then(|d| d.list_devices_fast().ok())
-        .unwrap_or_default();
-    let probe_default_wda = adb_list.iter().all(|d| !d.state.is_authorized())
-        || explicit.is_some()
-        || !fast_ios.is_empty();
-    let ready_wda = discover_ready_wda_endpoints(probe_default_wda);
+    resolve_auto_target_with_probes(
+        global,
+        explicit,
+        prefer_direct_adb,
+        &registry,
+        adb_list,
+        used_direct_adb,
+        || find_adb_executable().is_some(),
+        |adb_list| {
+            let vphones = discover_vphone_devices();
+            let x86sims = discover_x86sim_devices();
+            let native_driver = NativeIosDriver::discover().ok();
+            let fast_ios = native_driver
+                .as_ref()
+                .and_then(|d| d.list_devices_fast().ok())
+                .unwrap_or_default();
+            let probe_default_wda = adb_list.iter().all(|d| !d.state.is_authorized())
+                || explicit.is_some()
+                || !fast_ios.is_empty();
+            let ready_wda = discover_ready_wda_endpoints(probe_default_wda);
+            AutoIosProbes {
+                vphones,
+                x86sims,
+                native_driver,
+                fast_ios,
+                ready_wda,
+            }
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(crate) fn resolve_auto_target_with_probes<A, P>(
+    global: &GlobalOptions,
+    explicit: Option<&str>,
+    prefer_direct_adb: bool,
+    registry: &DeviceRegistry,
+    adb_list: Vec<AdbDevice>,
+    used_direct_adb: bool,
+    has_system_adb: A,
+    probe_ios: P,
+) -> Result<ResolvedLocalTarget, CliError>
+where
+    A: FnOnce() -> bool,
+    P: FnOnce(&[AdbDevice]) -> AutoIosProbes,
+{
+    if let Some(query) = explicit {
+        if let Some(target) = try_resolve_explicit_auto_adb_fast_path(
+            query,
+            &adb_list,
+            used_direct_adb,
+            prefer_direct_adb,
+            has_system_adb,
+        )? {
+            return Ok(target);
+        }
+    }
+
+    let AutoIosProbes {
+        vphones,
+        x86sims,
+        mut native_driver,
+        fast_ios,
+        ready_wda,
+    } = probe_ios(&adb_list);
 
     if let Some(query) = explicit {
-        if is_wireless_adb_target(query)
-            && (prefer_direct_adb || find_adb_executable().is_none())
-            && !adb_list.iter().any(|d| d.serial == query)
-        {
-            return Ok(ResolvedLocalTarget::Android {
-                serial: query.trim().to_string(),
-                direct_adb: true,
-            });
-        }
         if let Some(vp) = resolve_vphone_query(&vphones, query)? {
             let backend = VphoneBackend::new(vp.id.clone(), vp.endpoint.clone());
             return Ok(ResolvedLocalTarget::IosVphone {
@@ -4418,7 +4493,7 @@ fn resolve_auto_target(
         )?;
         let resolvable: Vec<ResolvableDevice> =
             detailed.iter().map(UnifiedDevice::to_resolvable).collect();
-        match resolve_device_query(query, &resolvable, &registry)? {
+        match resolve_device_query(query, &resolvable, registry)? {
             DeviceLookup::MatchedLive(id) => {
                 if let Some(dev) = detailed
                     .iter()
