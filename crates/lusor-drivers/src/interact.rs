@@ -2043,22 +2043,51 @@ pub fn match_elements<'a>(
     }
 }
 
-fn selector_not_found_error(selector: &Selector, count: usize) -> InteractError {
-    if let Some(index) = selector.index {
-        InteractError::NotFound(format!(
+/// Builds the `NotFound` error for `selector`, which matched `count` of `elements`.
+///
+/// Compact snapshots print `text` and `desc` in the same quoted slot, so a `text` selector that
+/// matches nothing says when the label exists as a `desc` instead.
+fn selector_not_found_error(
+    selector: &Selector,
+    count: usize,
+    elements: &[InteractElement],
+) -> InteractError {
+    let mut message = if let Some(index) = selector.index {
+        format!(
             "selector {}=\"{}\"[{}] matched {} element(s)",
             selector.kind.as_str(),
             selector.value,
             index,
             count
-        ))
+        )
     } else {
-        InteractError::NotFound(format!(
+        format!(
             "selector {}=\"{}\" was not found on the screen",
             selector.kind.as_str(),
             selector.value
-        ))
+        )
+    };
+    if selector.kind == SelectorKind::Text && count == 0 {
+        // No element matched by text, so the `desc` fallback to `text` cannot add matches here.
+        let by_desc = Selector {
+            kind: SelectorKind::Desc,
+            ..selector.clone()
+        };
+        let desc_count = match_elements(elements, &by_desc).len();
+        if desc_count > 0 {
+            let subject = if desc_count == 1 {
+                "1 element has".to_string()
+            } else {
+                format!("{desc_count} elements have")
+            };
+            let relation = if selector.exact { "=" } else { " containing " };
+            message = format!(
+                "{message}; {subject} desc{relation}\"{}\" (use --desc)",
+                selector.value
+            );
+        }
     }
+    InteractError::NotFound(message)
 }
 
 /// Deterministic local interaction engine owning generational snapshot refs (`seq`, `e0..eN`).
@@ -2369,7 +2398,7 @@ impl<B: InteractBackend> InteractEngine<B> {
             }
             if let Some(count) = selector_missing(&live.elements) {
                 if is_chrome_or_ime_only_screen(platform, live.app.as_deref(), &live.elements) {
-                    return Err(selector_not_found_error(selector, count));
+                    return Err(selector_not_found_error(selector, count, &live.elements));
                 }
             }
             let _ = self.adopt_raw_screen(live);
@@ -2379,13 +2408,12 @@ impl<B: InteractBackend> InteractEngine<B> {
         })?;
         let matches = match_elements(&screen.elements, selector);
         let picked = if let Some(index) = selector.index {
-            matches
-                .get(index)
-                .copied()
-                .ok_or_else(|| selector_not_found_error(selector, matches.len()))?
+            matches.get(index).copied().ok_or_else(|| {
+                selector_not_found_error(selector, matches.len(), &screen.elements)
+            })?
         } else {
             match matches.len() {
-                0 => return Err(selector_not_found_error(selector, 0)),
+                0 => return Err(selector_not_found_error(selector, 0, &screen.elements)),
                 1 => matches[0],
                 count => {
                     return Err(InteractError::AmbiguousMatch {
@@ -3420,6 +3448,86 @@ mod tests {
             .resolve_target(&Target::Selector(Selector::res("search_btn")))
             .expect("res");
         assert_eq!(by_res.point, Point { x: 950, y: 90 });
+    }
+
+    #[test]
+    fn text_selector_not_found_hints_when_label_is_a_desc() {
+        let backend = MockBackend::new(
+            Platform::Android,
+            vec![
+                sample_el(
+                    "",
+                    Some("Close"),
+                    None,
+                    "android.view.View",
+                    [975, 209, 42, 42],
+                ),
+                sample_el(
+                    "",
+                    Some("More options"),
+                    None,
+                    "android.view.View",
+                    [0, 300, 42, 42],
+                ),
+                sample_el(
+                    "",
+                    Some("More options"),
+                    None,
+                    "android.view.View",
+                    [0, 400, 42, 42],
+                ),
+                sample_el(
+                    "Log in",
+                    None,
+                    None,
+                    "android.widget.TextView",
+                    [0, 500, 400, 80],
+                ),
+            ],
+        );
+        let mut engine = InteractEngine::new(backend);
+        let mut not_found = |selector: Selector| -> String {
+            match engine.resolve_target(&Target::Selector(selector)) {
+                Err(InteractError::NotFound(message)) => message,
+                other => panic!("expected NotFound, got {other:?}"),
+            }
+        };
+
+        assert_eq!(
+            not_found(Selector::text("Close")),
+            "selector text=\"Close\" was not found on the screen; 1 element has desc=\"Close\" (use --desc)"
+        );
+        assert_eq!(
+            not_found(Selector::text("More options")),
+            "selector text=\"More options\" was not found on the screen; 2 elements have desc=\"More options\" (use --desc)"
+        );
+        assert_eq!(
+            not_found(Selector::text("options").with_exact(false)),
+            "selector text=\"options\" was not found on the screen; 2 elements have desc containing \"options\" (use --desc)"
+        );
+        assert_eq!(
+            not_found(Selector::text("Close").with_index(0)),
+            "selector text=\"Close\"[0] matched 0 element(s); 1 element has desc=\"Close\" (use --desc)"
+        );
+
+        // No hint when no desc matches, when text matched but the index is out of range, or for
+        // the other selector kinds.
+        assert_eq!(
+            not_found(Selector::text("Missing")),
+            "selector text=\"Missing\" was not found on the screen"
+        );
+        assert_eq!(
+            not_found(Selector::text("Log in").with_index(1)),
+            "selector text=\"Log in\"[1] matched 1 element(s)"
+        );
+        assert_eq!(
+            not_found(Selector::desc("Missing")),
+            "selector desc=\"Missing\" was not found on the screen"
+        );
+        assert_eq!(
+            not_found(Selector::res("Close")),
+            "selector res=\"Close\" was not found on the screen"
+        );
     }
 
     #[test]
