@@ -1440,15 +1440,24 @@ fn parse_canonical_non_neg_u64(digits: &str) -> Option<u64> {
 
 fn normalize_words(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
-    for part in raw.split(is_js_whitespace).filter(|part| !part.is_empty()) {
-        if !out.is_empty() {
-            out.push(' ');
+    let mut need_space = false;
+    for ch in raw.chars() {
+        if ch == '\u{FEFF}' {
+            continue;
         }
-        for ch in part.chars() {
-            match ch {
-                '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2212}' => out.push('-'),
-                other => out.push(other),
+        if is_js_whitespace(ch) {
+            if !out.is_empty() {
+                need_space = true;
             }
+            continue;
+        }
+        if need_space {
+            out.push(' ');
+            need_space = false;
+        }
+        match ch {
+            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2212}' => out.push('-'),
+            other => out.push(other),
         }
     }
     out.to_lowercase()
@@ -2911,6 +2920,47 @@ mod tests {
             match_elements(&els, &Selector::text("\u{0085}Hello World")).len(),
             0
         );
+    }
+
+    #[test]
+    fn strips_ufeff_without_splitting_words_in_selectors() {
+        assert_eq!(normalize_words("r/\u{FEFF}Android"), "r/android");
+        assert_eq!(normalize_words("Join r/\u{FEFF}Android"), "join r/android");
+        assert_eq!(
+            normalize_words("Join \u{FEFF} r/\u{FEFF}Android"),
+            "join r/android"
+        );
+        assert_eq!(normalize_words("\u{FEFF}"), "");
+        assert_eq!(normalize_words("  \u{FEFF}  "), "");
+
+        let els = vec![
+            sample_el("r/\u{FEFF}Android", None, None, "TextView", [0, 0, 100, 40]),
+            sample_el(
+                "Join r/\u{FEFF}Android",
+                None,
+                None,
+                "Button",
+                [0, 50, 120, 40],
+            ),
+            sample_el(
+                "",
+                Some("r/\u{FEFF}Android"),
+                None,
+                "Button",
+                [0, 100, 100, 40],
+            ),
+        ];
+
+        assert_eq!(match_elements(&els, &Selector::text("r/Android")).len(), 1);
+        assert_eq!(
+            match_elements(&els, &Selector::text("Join r/Android")).len(),
+            1
+        );
+        assert_eq!(
+            match_elements(&els, &Selector::text("r/Android").with_exact(false)).len(),
+            2
+        );
+        assert_eq!(match_elements(&els, &Selector::desc("r/Android")).len(), 1);
     }
 
     #[test]

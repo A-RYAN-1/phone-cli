@@ -3230,10 +3230,17 @@ pub fn select_default_local_device(devices: &[UnifiedDevice]) -> Result<&Unified
                 .iter()
                 .map(|d| format!("{} [{}]", d.friendly_label(), d.platform))
                 .collect();
+            let first_platform = ready[0].platform;
+            let same_platform = ready.iter().all(|d| d.platform == first_platform);
+            let flag_hint = if same_platform {
+                "pass --device <id-or-name>"
+            } else {
+                "pass --device <id-or-name> or --platform <ios|android>"
+            };
             Err(CliError::bad_request(
                 "device_required",
                 format!(
-                    "{n} ready devices connected ({}); pass --device <id-or-name> or --platform <ios|android>",
+                    "{n} ready devices connected ({}); {flag_hint}",
                     labels.join(", ")
                 ),
             ))
@@ -3781,29 +3788,11 @@ pub(crate) fn explicit_android_target(
     })
 }
 
-fn resolve_android_target(
-    explicit: Option<&str>,
-    prefer_direct_adb: bool,
-) -> Result<ResolvedLocalTarget, CliError> {
-    if let Some(query) = explicit {
-        if is_wireless_adb_target(query)
-            && (prefer_direct_adb || find_executable_on_path("adb").is_none())
-        {
-            return Ok(ResolvedLocalTarget::Android {
-                serial: query.trim().to_string(),
-                direct_adb: true,
-            });
-        }
-    }
-    let (devices, used_direct) = list_android_devices_with_fallback(prefer_direct_adb, false, None)
-        .map_err(|err| match err {
-            AdbError::NotFound => CliError::runtime(
-                "adb_not_found",
-                "adb not found on PATH and no USB Android device detected via built-in Direct ADB",
-            ),
-            other => CliError::runtime("device_unavailable", other.to_string()),
-        })?;
-    let registry = load_default_device_registry_best_effort();
+fn build_unified_android_devices(
+    devices: &[AdbDevice],
+    used_direct: bool,
+    registry: &DeviceRegistry,
+) -> Vec<UnifiedDevice> {
     let mut unified: Vec<UnifiedDevice> = devices
         .iter()
         .cloned()
@@ -3815,12 +3804,48 @@ fn resolve_android_target(
             u
         })
         .collect();
-    attach_device_aliases(&mut unified, &registry);
+    attach_device_aliases(&mut unified, registry);
+    unified
+}
 
+pub(crate) fn resolve_android_target_from_devices<F>(
+    devices: Vec<AdbDevice>,
+    used_direct: bool,
+    explicit: Option<&str>,
+    registry: &DeviceRegistry,
+    deduplicate_wireless: F,
+) -> Result<ResolvedLocalTarget, CliError>
+where
+    F: FnOnce(Vec<AdbDevice>) -> Vec<AdbDevice>,
+{
     if let Some(query) = explicit {
+        let trimmed = query.trim();
+        if let Some(found) = devices.iter().find(|d| d.serial == trimmed) {
+            return explicit_android_target(found, used_direct);
+        }
+        if let Some(entry) = registry.resolve_alias(trimmed) {
+            if let Some(found) = devices.iter().find(|d| d.serial == entry.id) {
+                return explicit_android_target(found, used_direct);
+            }
+            let alias = entry.alias.as_deref().unwrap_or(trimmed);
+            return Err(CliError::bad_request(
+                "device_not_found",
+                format!(
+                    "Android device \"{alias}\" ({}) is not attached; run `phone devices`",
+                    entry.id
+                ),
+            ));
+        }
+
+        let devices = if used_direct {
+            devices
+        } else {
+            deduplicate_wireless(devices)
+        };
+        let unified = build_unified_android_devices(&devices, used_direct, registry);
         let resolvable: Vec<ResolvableDevice> =
             unified.iter().map(UnifiedDevice::to_resolvable).collect();
-        let serial = match resolve_device_query(query, &resolvable, &registry)? {
+        let serial = match resolve_device_query(query, &resolvable, registry)? {
             DeviceLookup::MatchedLive(id) => id,
             DeviceLookup::MatchedStoredAlias { alias, id } => {
                 return Err(CliError::bad_request(
@@ -3846,6 +3871,12 @@ fn resolve_android_target(
         return explicit_android_target(found, used_direct);
     }
 
+    let devices = if used_direct {
+        devices
+    } else {
+        deduplicate_wireless(devices)
+    };
+    let unified = build_unified_android_devices(&devices, used_direct, registry);
     if unified.is_empty() {
         return Err(CliError::runtime(
             "device_unavailable",
@@ -3856,6 +3887,34 @@ fn resolve_android_target(
     Ok(ResolvedLocalTarget::Android {
         serial: selected.id.clone(),
         direct_adb: selected.driver == "direct-adb" || used_direct,
+    })
+}
+
+fn resolve_android_target(
+    explicit: Option<&str>,
+    prefer_direct_adb: bool,
+) -> Result<ResolvedLocalTarget, CliError> {
+    if let Some(query) = explicit {
+        if is_wireless_adb_target(query)
+            && (prefer_direct_adb || find_executable_on_path("adb").is_none())
+        {
+            return Ok(ResolvedLocalTarget::Android {
+                serial: query.trim().to_string(),
+                direct_adb: true,
+            });
+        }
+    }
+    let (devices, used_direct) = list_android_devices_with_fallback(prefer_direct_adb, false, None)
+        .map_err(|err| match err {
+            AdbError::NotFound => CliError::runtime(
+                "adb_not_found",
+                "adb not found on PATH and no USB Android device detected via built-in Direct ADB",
+            ),
+            other => CliError::runtime("device_unavailable", other.to_string()),
+        })?;
+    let registry = load_default_device_registry_best_effort();
+    resolve_android_target_from_devices(devices, used_direct, explicit, &registry, |devs| {
+        AdbClient::global().deduplicate_wireless_devices(devs)
     })
 }
 
@@ -4396,7 +4455,13 @@ fn resolve_auto_target(
         }
     }
 
-    // No explicit device: preserve zero-extra-round-trip fast path when only 1 local device exists.
+    // No explicit device: deduplicate overlapping wireless Android transports before
+    // checking the zero-extra-round-trip single-device fast path.
+    let adb_list = if used_direct_adb {
+        adb_list
+    } else {
+        AdbClient::global().deduplicate_wireless_devices(adb_list)
+    };
     let booted_sims = list_booted_simulators();
     if let Some(target) = try_resolve_auto_target_fast_path(
         &adb_list,

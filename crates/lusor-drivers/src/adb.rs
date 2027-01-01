@@ -23,6 +23,8 @@ use crate::uiautomator::{has_active_window, parse_uiautomator_hierarchy, ScreenS
 const START_ADB_HINT: &str = "Start the adb server (adb start-server) and reconnect your Android phone over Wi-Fi (adb connect or Wireless Debugging), USB, or an Android Emulator.";
 const DEFAULT_ADB_TIMEOUT: Duration = Duration::from_secs(20);
 const FORM_FACTOR_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+const HARDWARE_SERIAL_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+const ADB_MDNS_TLS_CONNECT_MARKER: &str = "._adb-tls-connect._tcp";
 const FOREGROUND_APP_TIMEOUT: Duration = Duration::from_secs(3);
 const DISPLAY_SIZE_TIMEOUT: Duration = Duration::from_secs(3);
 const FORM_FACTOR_PROBE_CMD: &str = r#"echo "ch=$(getprop ro.build.characteristics)"; echo "mf=$(getprop ro.product.manufacturer)"; echo "md=$(getprop ro.product.model)"; echo "qemu=$(getprop ro.boot.qemu),$(getprop ro.kernel.qemu)"; cmd device_state print-states 2>/dev/null; pm list features 2>/dev/null"#;
@@ -574,13 +576,187 @@ pub fn clipboard_unsupported_reason(stdout: &str, stderr: &str) -> Option<String
     None
 }
 
+/// Returns `true` when `serial` is an ADB Wireless Debugging mDNS TLS transport
+/// (for example `adb-<serial>._adb-tls-connect._tcp` or
+/// `adb-<serial>-<rand>._adb-tls-connect._tcp.`).
+#[must_use]
+pub fn is_adb_mdns_tls_serial(serial: &str) -> bool {
+    serial.contains("_adb-tls-connect._tcp")
+}
+
+/// Returns `true` when `serial` is a TCP `<host>:<port>` wireless ADB transport
+/// rather than an mDNS TLS service, USB serial, or emulator serial.
+#[must_use]
+pub fn is_adb_tcp_wireless_serial(serial: &str) -> bool {
+    !is_adb_mdns_tls_serial(serial) && classify_adb_connection(serial) == AdbConnection::Wifi
+}
+
+/// Extracts the `<serial>` or `<serial>-<rand>` instance body from an ADB Wireless
+/// Debugging mDNS TLS serial (`adb-<instance>._adb-tls-connect._tcp`).
+#[must_use]
+pub fn extract_adb_mdns_tls_instance(serial: &str) -> Option<&str> {
+    let prefix = serial.split_once(ADB_MDNS_TLS_CONNECT_MARKER)?.0;
+    let instance = prefix.strip_prefix("adb-")?;
+    (!instance.is_empty()).then_some(instance)
+}
+
+/// Returns `true` when an ADB mDNS TLS serial refers to the given Android hardware
+/// serial (`ro.serialno`).
+///
+/// Matches both `adb-<serial>._adb-tls-connect._tcp` and ADB 35+/37+
+/// `adb-<serial>-<rand>._adb-tls-connect._tcp` (with or without a trailing dot).
+#[must_use]
+pub fn mdns_tls_serial_matches_hardware_serial(mdns_serial: &str, hardware_serial: &str) -> bool {
+    let hw = hardware_serial.trim();
+    if hw.is_empty() || hw.eq_ignore_ascii_case("unknown") {
+        return false;
+    }
+    let Some(instance) = extract_adb_mdns_tls_instance(mdns_serial) else {
+        return false;
+    };
+    if instance.eq_ignore_ascii_case(hw) {
+        return true;
+    }
+    if instance.len() > hw.len() + 1
+        && instance.is_char_boundary(hw.len())
+        && instance[..hw.len()].eq_ignore_ascii_case(hw)
+        && instance.as_bytes()[hw.len()] == b'-'
+    {
+        let suffix = &instance[hw.len() + 1..];
+        return !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_alphanumeric());
+    }
+    false
+}
+
+fn adb_device_metadata_compatible(a: &AdbDevice, b: &AdbDevice) -> bool {
+    let matches_if_both_present = |x: Option<&str>, y: Option<&str>| match (x, y) {
+        (Some(lhs), Some(rhs)) => lhs == rhs,
+        _ => true,
+    };
+    matches_if_both_present(a.model.as_deref(), b.model.as_deref())
+        && matches_if_both_present(a.product.as_deref(), b.product.as_deref())
+        && matches_if_both_present(a.device.as_deref(), b.device.as_deref())
+}
+
+/// Collapses authorized wireless ADB duplicate entries when the same physical Android
+/// device appears as both a TCP `<ip>:<port>` transport and an mDNS TLS
+/// (`adb-<serial>[-<rand>]._adb-tls-connect._tcp`) transport.
+///
+/// `probe_hardware_serial` is called only for authorized `<ip>:<port>` entries that have
+/// at least one metadata-compatible authorized mDNS TLS candidate in `devices`, ensuring
+/// zero extra `adb` calls on single-device, USB-only, emulator-only, or non-overlapping
+/// wireless setups.
+///
+/// When both transports confirm the same hardware serial (`ro.serialno`), the `<ip>:<port>`
+/// entry is kept deterministically because the user explicitly ran `adb connect <ip>:<port>`
+/// and `<ip>:<port>` works across both `adb` and `direct-adb`.
+#[must_use]
+pub fn deduplicate_wireless_adb_devices<F>(
+    mut devices: Vec<AdbDevice>,
+    mut probe_hardware_serial: F,
+) -> Vec<AdbDevice>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let mdns_indices: Vec<usize> = devices
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, dev)| {
+            (dev.state.is_authorized() && is_adb_mdns_tls_serial(&dev.serial)).then_some(idx)
+        })
+        .collect();
+    if mdns_indices.is_empty() {
+        return devices;
+    }
+
+    let tcp_indices: Vec<usize> = devices
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, dev)| {
+            (dev.state.is_authorized() && is_adb_tcp_wireless_serial(&dev.serial)).then_some(idx)
+        })
+        .collect();
+    if tcp_indices.is_empty() {
+        return devices;
+    }
+
+    let mut drop_indices: HashSet<usize> = HashSet::new();
+    let mut seen_matched_hw_serials: HashSet<String> = HashSet::new();
+
+    for tcp_idx in tcp_indices {
+        let has_compatible_mdns = mdns_indices.iter().any(|&mdns_idx| {
+            !drop_indices.contains(&mdns_idx)
+                && adb_device_metadata_compatible(&devices[tcp_idx], &devices[mdns_idx])
+        });
+        if !has_compatible_mdns {
+            continue;
+        }
+
+        let Some(raw_hw_serial) = probe_hardware_serial(&devices[tcp_idx].serial) else {
+            continue;
+        };
+        let hw_serial = raw_hw_serial.trim();
+        if hw_serial.is_empty() || hw_serial.eq_ignore_ascii_case("unknown") {
+            continue;
+        }
+
+        let hw_key = hw_serial.to_ascii_lowercase();
+        let mut matched_mdns: Vec<usize> = Vec::new();
+        for &mdns_idx in &mdns_indices {
+            if drop_indices.contains(&mdns_idx) {
+                continue;
+            }
+            if adb_device_metadata_compatible(&devices[tcp_idx], &devices[mdns_idx])
+                && mdns_tls_serial_matches_hardware_serial(&devices[mdns_idx].serial, hw_serial)
+            {
+                matched_mdns.push(mdns_idx);
+            }
+        }
+
+        for &mdns_idx in &matched_mdns {
+            let mdns_model = devices[mdns_idx].model.clone();
+            let mdns_product = devices[mdns_idx].product.clone();
+            let mdns_device = devices[mdns_idx].device.clone();
+            let tcp_dev = &mut devices[tcp_idx];
+            if tcp_dev.model.is_none() {
+                tcp_dev.model = mdns_model;
+            }
+            if tcp_dev.product.is_none() {
+                tcp_dev.product = mdns_product;
+            }
+            if tcp_dev.device.is_none() {
+                tcp_dev.device = mdns_device;
+            }
+            drop_indices.insert(mdns_idx);
+        }
+
+        if !matched_mdns.is_empty() {
+            if !seen_matched_hw_serials.insert(hw_key) {
+                drop_indices.insert(tcp_idx);
+            }
+        } else if seen_matched_hw_serials.contains(&hw_key) {
+            drop_indices.insert(tcp_idx);
+        }
+    }
+
+    if drop_indices.is_empty() {
+        return devices;
+    }
+
+    devices
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, dev)| (!drop_indices.contains(&idx)).then_some(dev))
+        .collect()
+}
+
 /// Classifies an `adb` serial into emulator, Wi-Fi, or USB transport.
 #[must_use]
 pub fn classify_adb_connection(serial: &str) -> AdbConnection {
     if serial.starts_with("emulator-") {
         return AdbConnection::Emulator;
     }
-    if serial.contains("_adb-tls-connect._tcp") {
+    if is_adb_mdns_tls_serial(serial) {
         return AdbConnection::Wifi;
     }
     if let Some((_, port)) = serial.rsplit_once(':') {
@@ -1835,8 +2011,47 @@ impl AdbClient {
         parse_android_form_factor_probe(&stdout)
     }
 
-    /// Lists devices reported by `adb devices -l` and classifies each authorized device's
-    /// [`FormFactor`] and [`DeviceOs`] via one fast bounded shell probe per device.
+    /// Reads the physical Android hardware serial (`ro.serialno`) for this device
+    /// via a bounded `adb shell getprop ro.serialno` call.
+    #[must_use]
+    pub fn probe_hardware_serial(&self) -> Option<String> {
+        let probe_timeout = self.timeout.min(HARDWARE_SERIAL_PROBE_TIMEOUT);
+        let output = self
+            .run_raw_with_timeout(
+                &["shell", "getprop", "ro.serialno"],
+                "shell getprop ro.serialno",
+                probe_timeout,
+            )
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let serial = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if serial.is_empty() || serial.eq_ignore_ascii_case("unknown") {
+            return None;
+        }
+        Some(serial)
+    }
+
+    /// Deduplicates authorized wireless ADB `<ip>:<port>` and mDNS TLS
+    /// (`adb-..._adb-tls-connect._tcp`) entries that refer to the same physical device.
+    ///
+    /// Makes zero `adb` calls unless `devices` contains both an authorized `<ip>:<port>`
+    /// entry and a metadata-compatible authorized mDNS TLS entry.
+    #[must_use]
+    pub fn deduplicate_wireless_devices(&self, devices: Vec<AdbDevice>) -> Vec<AdbDevice> {
+        deduplicate_wireless_adb_devices(devices, |serial| {
+            Self::new(serial)
+                .with_adb_path(self.adb_path.clone())
+                .with_timeout(self.timeout)
+                .probe_hardware_serial()
+        })
+    }
+
+    /// Lists devices reported by `adb devices -l`, deduplicates overlapping wireless
+    /// `<ip>:<port>` and mDNS TLS entries for the same physical device, and classifies each
+    /// authorized device's [`FormFactor`] and [`DeviceOs`] via one fast bounded shell probe
+    /// per device.
     ///
     /// Intended for device discovery (`phone devices`, `phone doctor`), never for hot
     /// tap/action paths.
@@ -1846,7 +2061,7 @@ impl AdbClient {
     /// Returns [`AdbError::NotFound`], [`AdbError::TimedOut`], or [`AdbError::CommandFailed`]
     /// if `adb devices -l` fails.
     pub fn list_devices_detailed(&self) -> Result<Vec<AdbDevice>, AdbError> {
-        let mut devices = self.list_devices()?;
+        let mut devices = self.deduplicate_wireless_devices(self.list_devices()?);
         for dev in &mut devices {
             if !dev.state.is_authorized() {
                 continue;
@@ -5469,5 +5684,192 @@ exit 0"#,
             ]
         );
         assert!(!logged.contains("media_session"), "{logged}");
+    }
+
+    #[test]
+    fn mdns_tls_serial_matching_handles_legacy_random_suffix_trailing_dot_and_mismatches() {
+        assert!(mdns_tls_serial_matches_hardware_serial(
+            "adb-R52W123456A._adb-tls-connect._tcp",
+            "R52W123456A"
+        ));
+        assert!(mdns_tls_serial_matches_hardware_serial(
+            "adb-R52W123456A._adb-tls-connect._tcp.",
+            "R52W123456A"
+        ));
+        assert!(mdns_tls_serial_matches_hardware_serial(
+            "adb-R52W123456A-aB3dEf._adb-tls-connect._tcp",
+            "R52W123456A"
+        ));
+        assert!(mdns_tls_serial_matches_hardware_serial(
+            "adb-R52W123456A-aB3dEf._adb-tls-connect._tcp.",
+            "R52W123456A"
+        ));
+        assert!(mdns_tls_serial_matches_hardware_serial(
+            "adb-r52w123456a-ab3def._adb-tls-connect._tcp",
+            "R52W123456A"
+        ));
+        assert!(mdns_tls_serial_matches_hardware_serial(
+            "adb-0123-4567-k9x2Lm._adb-tls-connect._tcp",
+            "0123-4567"
+        ));
+
+        assert!(!mdns_tls_serial_matches_hardware_serial(
+            "adb-R52W999999B._adb-tls-connect._tcp",
+            "R52W123456A"
+        ));
+        assert!(!mdns_tls_serial_matches_hardware_serial(
+            "adb-R52W123456A0._adb-tls-connect._tcp",
+            "R52W123456A"
+        ));
+        assert!(!mdns_tls_serial_matches_hardware_serial(
+            "adb-R52W123456A-._adb-tls-connect._tcp",
+            "R52W123456A"
+        ));
+        assert!(!mdns_tls_serial_matches_hardware_serial(
+            "adb-R52W123456A-foo-bar._adb-tls-connect._tcp",
+            "R52W123456A"
+        ));
+        assert!(!mdns_tls_serial_matches_hardware_serial(
+            "adb-R52W123456A._adb-tls-connect._tcp",
+            ""
+        ));
+        assert!(!mdns_tls_serial_matches_hardware_serial(
+            "adb-R52W123456A._adb-tls-connect._tcp",
+            "unknown"
+        ));
+        assert!(!mdns_tls_serial_matches_hardware_serial(
+            "192.168.1.50:41235",
+            "R52W123456A"
+        ));
+    }
+
+    #[test]
+    fn deduplicate_wireless_adb_devices_collapses_same_serial_and_keeps_distinct_same_model() {
+        let same_legacy = parse_adb_devices(
+            "\
+List of devices attached
+192.168.1.50:41235                     device product:gta9p model:SM_X115 device:gta9p transport_id:1
+adb-R52W123456A._adb-tls-connect._tcp  device product:gta9p model:SM_X115 device:gta9p transport_id:2
+",
+        );
+        let mut probed = Vec::new();
+        let deduped = deduplicate_wireless_adb_devices(same_legacy, |serial| {
+            probed.push(serial.to_string());
+            Some("R52W123456A".to_string())
+        });
+        assert_eq!(probed, vec!["192.168.1.50:41235"]);
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(deduped[0].serial, "192.168.1.50:41235");
+
+        let mdns_first_with_rand = parse_adb_devices(
+            "\
+List of devices attached
+adb-R52W123456A-aB3dEf._adb-tls-connect._tcp.  device product:gta9p model:SM_X115 device:gta9p transport_id:1
+192.168.1.50:41235                             device transport_id:2
+",
+        );
+        let mut probed_rand = Vec::new();
+        let deduped_rand = deduplicate_wireless_adb_devices(mdns_first_with_rand, |serial| {
+            probed_rand.push(serial.to_string());
+            Some("R52W123456A".to_string())
+        });
+        assert_eq!(probed_rand, vec!["192.168.1.50:41235"]);
+        assert_eq!(deduped_rand.len(), 1);
+        assert_eq!(deduped_rand[0].serial, "192.168.1.50:41235");
+        assert_eq!(deduped_rand[0].model.as_deref(), Some("SM_X115"));
+        assert_eq!(deduped_rand[0].product.as_deref(), Some("gta9p"));
+        assert_eq!(deduped_rand[0].device.as_deref(), Some("gta9p"));
+
+        let distinct_same_model = parse_adb_devices(
+            "\
+List of devices attached
+192.168.1.50:41235                             device product:gta9p model:SM_X115 device:gta9p transport_id:1
+adb-R52W999999B-xY7zQr._adb-tls-connect._tcp   device product:gta9p model:SM_X115 device:gta9p transport_id:2
+",
+        );
+        let distinct_out = deduplicate_wireless_adb_devices(distinct_same_model, |_| {
+            Some("R52W123456A".to_string())
+        });
+        assert_eq!(distinct_out.len(), 2);
+        assert_eq!(distinct_out[0].serial, "192.168.1.50:41235");
+        assert_eq!(
+            distinct_out[1].serial,
+            "adb-R52W999999B-xY7zQr._adb-tls-connect._tcp"
+        );
+
+        let common_cases = [
+            "R52W123456A device model:SM_X115 transport_id:1\nR52W999999B device model:SM_X115 transport_id:2\n",
+            "192.168.1.50:41235 device model:SM_X115 transport_id:1\n192.168.1.51:41235 device model:SM_X115 transport_id:2\n",
+            "adb-R52W123._adb-tls-connect._tcp device model:SM_X115 transport_id:1\nadb-R52W999._adb-tls-connect._tcp device model:SM_X115 transport_id:2\n",
+            "192.168.1.50:41235 device model:Pixel_9 transport_id:1\nadb-R52W123._adb-tls-connect._tcp device model:SM_X115 transport_id:2\n",
+        ];
+        for raw in common_cases {
+            let parsed = parse_adb_devices(raw);
+            let mut probe_calls = 0usize;
+            let result = deduplicate_wireless_adb_devices(parsed, |_| {
+                probe_calls += 1;
+                Some("R52W123".to_string())
+            });
+            assert_eq!(probe_calls, 0, "unexpected probe for:\n{raw}");
+            assert_eq!(result.len(), 2);
+        }
+
+        let probe_failed = parse_adb_devices(
+            "192.168.1.50:41235 device model:SM_X115\nadb-R52W123456A._adb-tls-connect._tcp device model:SM_X115\n",
+        );
+        let kept_both = deduplicate_wireless_adb_devices(probe_failed, |_| None);
+        assert_eq!(kept_both.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_devices_detailed_deduplicates_wireless_ip_and_mdns_for_same_serial() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let log = tmp.path().join("dedup-calls.log");
+        let stub = write_stub_adb(
+            tmp.path(),
+            &format!(
+                r#"printf '%s\n' "$*" >> "{}"
+if [ "$1" = "devices" ]; then
+  printf 'List of devices attached\n192.168.1.50:41235\tdevice product:gta9p model:SM_X115 device:gta9p transport_id:1\nadb-R52W123456A-aB3dEf._adb-tls-connect._tcp\tdevice product:gta9p model:SM_X115 device:gta9p transport_id:2\n'
+  exit 0
+fi
+if [ "$1" = "-s" ] && [ "$2" = "192.168.1.50:41235" ] && [ "$3" = "shell" ] && [ "$4" = "getprop" ] && [ "$5" = "ro.serialno" ]; then
+  printf 'R52W123456A\n'
+  exit 0
+fi
+if [ "$1" = "-s" ] && [ "$2" = "192.168.1.50:41235" ] && [ "$3" = "shell" ]; then
+  printf 'ch=tablet\nmf=samsung\nmd=SM-X115\n'
+  exit 0
+fi
+exit 1"#,
+                log.display()
+            ),
+        );
+
+        let client = AdbClient::global().with_adb_path(stub.display().to_string());
+
+        let raw = client.list_devices().expect("raw list");
+        assert_eq!(raw.len(), 2);
+        let raw_calls = std::fs::read_to_string(&log).expect("read raw log");
+        assert_eq!(raw_calls.lines().count(), 1);
+        std::fs::write(&log, "").expect("clear log");
+
+        let detailed = client.list_devices_detailed().expect("detailed list");
+        assert_eq!(detailed.len(), 1);
+        assert_eq!(detailed[0].serial, "192.168.1.50:41235");
+        assert_eq!(detailed[0].form_factor, Some(FormFactor::Tablet));
+        assert_eq!(detailed[0].device_os, Some(DeviceOs::Android));
+
+        let detailed_calls = std::fs::read_to_string(&log).expect("read detailed log");
+        let lines: Vec<&str> = detailed_calls.lines().collect();
+        assert_eq!(
+            lines.len(),
+            3,
+            "expected 1 devices -l + 1 ro.serialno + 1 form-factor probe: {lines:?}"
+        );
+        assert!(!lines
+            .iter()
+            .any(|l| l.contains("adb-R52W123456A-aB3dEf._adb-tls-connect._tcp")));
     }
 }

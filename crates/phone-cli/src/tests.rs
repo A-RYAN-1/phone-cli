@@ -12354,6 +12354,9 @@ fn ios_summary_enrichment_compact_formatting_and_smart_default_selection() {
     assert_eq!(req_err.exit_code, EXIT_BAD_REQUEST);
     assert!(req_err.message.contains("main [Alex's iPhone]"));
     assert!(req_err.message.contains("test-pixel [Pixel 9]"));
+    assert!(req_err
+        .message
+        .contains("pass --device <id-or-name> or --platform <ios|android>"));
 
     // 0 ready devices + 1 pre-iOS 27 -> actionable error naming device & `phone wda start`.
     let only_pre27 = vec![dev26.clone()];
@@ -29399,4 +29402,176 @@ fn snapshot_output_respects_android_drawing_order_for_bottom_sheets() {
             "covered background JSON element {bg} must carry occluded_by"
         );
     }
+}
+
+#[test]
+fn select_default_local_device_omits_platform_hint_for_same_platform_and_keeps_it_for_mixed() {
+    use crate::backend::{select_default_local_device, UnifiedDevice};
+
+    let make_ready = |id: &str, platform: &'static str, name: &str| UnifiedDevice {
+        id: id.to_string(),
+        platform,
+        form_factor: None,
+        device_os: None,
+        state: if platform == "android" {
+            "device".to_string()
+        } else {
+            "ready".to_string()
+        },
+        transport: Some("wifi".to_string()),
+        name: Some(name.to_string()),
+        alias: None,
+        model: Some(name.to_string()),
+        ios_version: None,
+        driver: if platform == "android" {
+            "adb".to_string()
+        } else {
+            "native".to_string()
+        },
+        ready: true,
+        recovery_hint: None,
+    };
+
+    let two_android = vec![
+        make_ready("192.168.1.50:41235", "android", "SM_X115"),
+        make_ready("192.168.1.51:41235", "android", "SM_X115"),
+    ];
+    let android_err = select_default_local_device(&two_android).unwrap_err();
+    assert_eq!(android_err.code, "device_required");
+    assert!(android_err.message.ends_with("pass --device <id-or-name>"));
+    assert!(!android_err.message.contains("--platform"));
+
+    let two_ios = vec![
+        make_ready("00008110-001A2B3C4D5E001E", "ios", "iPhone 17"),
+        make_ready("00008110-0099887766554433", "ios", "iPhone 17 Pro"),
+    ];
+    let ios_err = select_default_local_device(&two_ios).unwrap_err();
+    assert_eq!(ios_err.code, "device_required");
+    assert!(ios_err.message.ends_with("pass --device <id-or-name>"));
+    assert!(!ios_err.message.contains("--platform"));
+
+    let mixed_ready = vec![
+        make_ready("00008110-001A2B3C4D5E001E", "ios", "iPhone 17"),
+        make_ready("192.168.1.50:41235", "android", "SM_X115"),
+    ];
+    let mixed_err = select_default_local_device(&mixed_ready).unwrap_err();
+    assert_eq!(mixed_err.code, "device_required");
+    assert!(mixed_err
+        .message
+        .ends_with("pass --device <id-or-name> or --platform <ios|android>"));
+
+    let mut unready_ios = make_ready("00008110-001A2B3C4D5E001E", "ios", "Lab iPhone");
+    unready_ios.ready = false;
+    unready_ios.state = "unpaired".to_string();
+    let two_ready_android_one_unready_ios =
+        vec![two_android[0].clone(), two_android[1].clone(), unready_ios];
+    let ready_only_android_err =
+        select_default_local_device(&two_ready_android_one_unready_ios).unwrap_err();
+    assert_eq!(ready_only_android_err.code, "device_required");
+    assert!(ready_only_android_err
+        .message
+        .ends_with("pass --device <id-or-name>"));
+    assert!(!ready_only_android_err.message.contains("--platform"));
+}
+
+#[test]
+fn resolve_android_target_deduplicates_wireless_transports_and_preserves_explicit_serials() {
+    use crate::backend::{resolve_android_target_from_devices, ResolvedLocalTarget};
+    use crate::device_aliases::DeviceRegistry;
+    use lusor_drivers::adb::{deduplicate_wireless_adb_devices, parse_adb_devices};
+
+    let registry = DeviceRegistry::default();
+    let same_device_legacy = parse_adb_devices(
+        "\
+List of devices attached
+192.168.1.50:41235                     device product:gta9p model:SM_X115 device:gta9p transport_id:1
+adb-R52W123456A._adb-tls-connect._tcp  device product:gta9p model:SM_X115 device:gta9p transport_id:2
+",
+    );
+
+    let auto_legacy = resolve_android_target_from_devices(
+        same_device_legacy.clone(),
+        false,
+        None,
+        &registry,
+        |devs| deduplicate_wireless_adb_devices(devs, |_| Some("R52W123456A".to_string())),
+    )
+    .expect("matching wireless IP:port and mDNS TLS entries auto-select");
+    match auto_legacy {
+        ResolvedLocalTarget::Android { serial, direct_adb } => {
+            assert_eq!(serial, "192.168.1.50:41235");
+            assert!(!direct_adb);
+        }
+        _ => panic!("expected Android target"),
+    }
+
+    let same_device_rand = parse_adb_devices(
+        "\
+List of devices attached
+adb-R52W123456A-aB3dEf._adb-tls-connect._tcp.  device product:gta9p model:SM_X115 device:gta9p transport_id:1
+192.168.1.50:41235                             device product:gta9p model:SM_X115 device:gta9p transport_id:2
+",
+    );
+    let auto_rand =
+        resolve_android_target_from_devices(same_device_rand, false, None, &registry, |devs| {
+            deduplicate_wireless_adb_devices(devs, |_| Some("R52W123456A".to_string()))
+        })
+        .expect("ADB 35+/37+ suffixed mDNS TLS entry collapses cleanly");
+    match auto_rand {
+        ResolvedLocalTarget::Android { serial, .. } => assert_eq!(serial, "192.168.1.50:41235"),
+        _ => panic!("expected Android target"),
+    }
+
+    let mut dedup_called_for_explicit = false;
+    let explicit_mdns = resolve_android_target_from_devices(
+        same_device_legacy.clone(),
+        false,
+        Some("adb-R52W123456A._adb-tls-connect._tcp"),
+        &registry,
+        |devs| {
+            dedup_called_for_explicit = true;
+            devs
+        },
+    )
+    .expect("explicit --device targeting mDNS serial stays reachable");
+    assert!(!dedup_called_for_explicit);
+    match explicit_mdns {
+        ResolvedLocalTarget::Android { serial, .. } => {
+            assert_eq!(serial, "adb-R52W123456A._adb-tls-connect._tcp");
+        }
+        _ => panic!("expected Android target"),
+    }
+
+    let explicit_model = resolve_android_target_from_devices(
+        same_device_legacy,
+        false,
+        Some("SM_X115"),
+        &registry,
+        |devs| deduplicate_wireless_adb_devices(devs, |_| Some("R52W123456A".to_string())),
+    )
+    .expect("explicit model name resolves after deduplicating wireless transports");
+    match explicit_model {
+        ResolvedLocalTarget::Android { serial, .. } => assert_eq!(serial, "192.168.1.50:41235"),
+        _ => panic!("expected Android target"),
+    }
+
+    let two_distinct_same_model = parse_adb_devices(
+        "\
+List of devices attached
+192.168.1.50:41235                             device product:gta9p model:SM_X115 device:gta9p transport_id:1
+adb-R52W999999B-xY7zQr._adb-tls-connect._tcp   device product:gta9p model:SM_X115 device:gta9p transport_id:2
+",
+    );
+    let Err(err) = resolve_android_target_from_devices(
+        two_distinct_same_model,
+        false,
+        None,
+        &registry,
+        |devs| deduplicate_wireless_adb_devices(devs, |_| Some("R52W123456A".to_string())),
+    ) else {
+        panic!("two distinct same-model Android devices must not collapse");
+    };
+    assert_eq!(err.code, "device_required");
+    assert!(err.message.ends_with("pass --device <id-or-name>"));
+    assert!(!err.message.contains("--platform"));
 }
